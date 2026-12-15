@@ -4,7 +4,7 @@ _Last updated: 2026-12-15_
 
 ## What works (verified)
 
-All items below are implemented end-to-end (React UI → FastAPI → SQLite) and covered by the 31 pytest tests in `backend/tests/test_app.py` and `backend/tests/test_auth.py` unless marked "UI".
+All items below are implemented end-to-end (React UI → FastAPI → SQLite) and covered by the 46 pytest tests in `backend/tests/test_app.py` (24 business-rule tests) and `backend/tests/test_auth.py` (22 security tests) unless marked "UI".
 
 **Dashboard**
 - Total gauges, available, issued, reserved, in calibration, damaged, calibration due soon (≤ 7 days), expired, cutting-tool units in stock, low-stock count, currently issued gauges and tools, upcoming reservations, recent activity. Auto-refresh every 30 s (UI).
@@ -38,14 +38,19 @@ All items below are implemented end-to-end (React UI → FastAPI → SQLite) and
 - No delete endpoints; filters by action, operator, user, free text, date range.
 - Transaction ledger with Undo (compensating `UNDO` entry, original marked `UNDONE`, audit row), with reversal-possibility checks.
 
-**Login & roles (added after the first working version, at the user's request)**
-- Login page (`/api/auth/login`) with username + password; seeded accounts `clerk` / `clerk@123` (Priya Nair, CLERK) and `supervisor` / `super@123` (Vikram Rao, SUPERVISOR). Invalid credentials return 401 "Invalid username or password." (identical for unknown user and wrong password).
-- Passwords stored as salted PBKDF2-HMAC-SHA256 (200,000 iterations) hashes; login issues an opaque random bearer token and only its SHA-256 hash is stored in `user_sessions`, valid 12 hours on the business clock; `/api/auth/logout` revokes it server-side.
-- All business endpoints return 401 without a valid token; `GET /api/health` and `POST /api/auth/login` stay public.
-- Role enforcement: clerks can view, issue, return and create reservations; only supervisors can undo, add/correct gauges and tools, or cancel reservations (403 for clerks). The UI hides those controls for clerks ("View only" / "Supervisor only").
-- Audit `user` and ledger `actor` are overwritten server-side with the signed-in user's name — a spoofed `actor` in the request body is ignored (tested).
-- Existing databases are upgraded automatically on start: `users`/`user_sessions` tables are created and the default accounts added without touching existing data.
-- Verified in the browser: login page → clerk sign-in (header "Priya Nair CLERK", 0 Undo buttons, 4 "Supervisor only" labels in the ledger) → sign out → supervisor sign-in (header "Vikram Rao SUPERVISOR", 4 Undo buttons) → all pages load with no console errors. Automated: 7 new auth/role tests in `tests/test_auth.py`.
+**Login, registration & security (added after the first working version, at the user's request)**
+- Sign-in page (`/api/auth/login`) with username + password and a **Register** toggle (`/api/auth/register`) that lets new users create an account. **No credentials or demo labels are shown on the page.** Brand/favicon is the TR logo (`frontend/public/favicon.svg`, linked from `index.html`, copied into the build).
+- Seeded accounts: `clerk` / `clerk@123` (Priya Nair, CLERK) and `supervisor` / `super@123` (Vikram Rao, SUPERVISOR); documented in README only. Invalid credentials return 401 "Invalid username or password." (identical for unknown user and wrong password; unknown usernames still run a dummy hash so timing matches).
+- **Password storage**: PBKDF2-HMAC-SHA256, per-user random salt, 600,000 iterations; hash string embeds the iteration count (`pbkdf2_sha256$600000$<hex>`), legacy 200k hashes still verify. Policy on registration: ≥ 8 chars, at least one letter and one number, not equal to username; username regex `^[A-Za-z0-9_.-]{3,30}$` (stored lower-case).
+- **Self-registration always creates a CLERK** — role fields in the request body are ignored (tested: `role: SUPERVISOR`, `can_manage: true` still yields a clerk). Duplicate usernames (case-insensitive) get 409. Registration can be disabled with `TOOLROOM_ALLOW_REGISTRATION=false`. The new user is signed in immediately; `USER_REGISTERED` and `LOGIN_SUCCESS` are audited.
+- **Sessions**: opaque 256-bit random token; only its SHA-256 hash is stored in `user_sessions`; delivered in an `HttpOnly; SameSite=Strict; Path=/` cookie (`tr_session`, 12 h on the business clock, `Secure` when `TOOLROOM_COOKIE_SECURE=true`); never returned in the JSON body or stored in localStorage. Logout deletes the session row server-side (replaying the old cookie fails) and clears the cookie; `LOGOUT` is audited. Bearer tokens remain accepted for API clients.
+- **CSRF**: cookie-authenticated POST/PATCH requests require `X-CSRF-Protection: 1` (frontend sends it on every call); without it the server returns 403 before any business logic. Bearer-token requests are exempt.
+- **Brute-force protection**: failed logins recorded in `login_attempts` and audited (`LOGIN_FAILED`); 5 failures per username or 20 per IP within 15 minutes → HTTP 429 with `Retry-After` (even for the correct password) until the window passes. A successful login clears that username's failures; stale attempts/sessions are purged on login. Inactive account with correct password → 403 + `LOGIN_BLOCKED` audit row.
+- **Authorisation**: all business endpoints require a valid session (401 otherwise); only `/api`, `/api/health`, `/api/auth/login`, `/api/auth/register` are public. Clerks can view, issue, return and create reservations; only supervisors can undo, add/correct gauges and tools, or cancel reservations (403 for clerks). UI hides those controls for clerks.
+- **Audit identity**: `user` and ledger `actor` are overwritten server-side with the signed-in user's name — a spoofed `actor` in the body is ignored (tested). Login/logout/registration events are in the audit trail too.
+- **Hardening**: CSP + `X-Content-Type-Options`, `X-Frame-Options: DENY`, `Referrer-Policy`, `Permissions-Policy`, `Cross-Origin-Opener-Policy`; `Cache-Control: no-store` on `/api`; wildcard CORS removed (explicit `TOOLROOM_CORS_ORIGINS` only); `/docs` and `/openapi.json` disabled unless `TOOLROOM_ENABLE_DOCS=true`; request bodies > 1 MB rejected with 413.
+- Existing databases are upgraded automatically on start: new tables (`users`, `user_sessions`, `login_attempts`) are created and the default accounts added without touching existing data.
+- Verified in the browser: sign-in page with no demo text and a Register link/favicon; registering "Asha Verma" through the form → lands on dashboard as `Asha Verma · CLERK`; sign out → sign in as supervisor via the form → `Vikram Rao · SUPERVISOR`; `document.cookie` is empty before and after (HttpOnly works); no CSP or console errors from the app. Automated: 22 security tests in `tests/test_auth.py` (46 tests total, all passing).
 
 **Concurrency**
 - `BEGIN IMMEDIATE` (WAL + busy timeout) serializes writers; conditional UPDATE compare-and-set for gauge status, reservations and stock; partial unique index for active reservations.
@@ -58,8 +63,9 @@ All items below are implemented end-to-end (React UI → FastAPI → SQLite) and
 
 ## What partly works / limitations
 
-- **User management**: accounts are seeded (`clerk`, `supervisor`); there is no screen to add/deactivate users or change passwords (re-seeding with `app.seed --reset` restores defaults, or set `TOOLROOM_SEED_*_PASSWORD` before the first seeding).
-- **Login hardening**: no rate limiting / account lockout, no "remember me", session token kept in `localStorage`, no HTTPS (plain HTTP on the LAN). Fine for the assessment; revisit for production.
+- **User management**: two accounts are seeded and anyone can self-register as a Clerk, but there is no admin screen to deactivate users, promote a clerk to Supervisor, or reset a password (re-seeding with `app.seed --reset` restores the defaults; supervisors can only be created by changing the role in the database).
+- **Login hardening**: brute-force lockout, HttpOnly cookie sessions, CSRF, CSP and password policy are implemented; still missing: password change/reset, MFA, "remember me", security-event alerting, and HTTPS/TLS (plain HTTP on the LAN; cookie `Secure` flag can be enabled with `TOOLROOM_COOKIE_SECURE=true` behind a TLS proxy). Rate limiting is DB-backed per username/IP and assumes a direct client connection (not behind a proxy).
+- **Open self-registration**: anyone on the LAN can create a Clerk account unless `TOOLROOM_ALLOW_REGISTRATION=false`. If the tool room requires supervisor approval for new accounts, that workflow is not built.
 - **Reservation undo**: reservations are cancelled (audited) rather than having a generic "undo"; an undo of a fulfilling issue restores the reservation. This is intentional and documented in ASSUMPTIONS #13.
 - **Reservation ↔ job**: a reservation records a job, but fulfilment only checks the operator (any active job can be chosen when issuing).
 - **Employee and job administration**: seeded and displayed (with items held per employee) but there is no UI to add/deactivate employees, change exit dates or close jobs. Backend has read endpoints only for these.
@@ -70,8 +76,8 @@ All items below are implemented end-to-end (React UI → FastAPI → SQLite) and
 
 ## What I did not do
 
-- No user-management / change-password / forgot-password screens, no password policy enforcement, login rate limiting or account lockout.
-- No HTTPS/TLS termination or reverse-proxy configuration.
+- No user-management / change-password / forgot-password screens, no account promotion UI, no multi-factor authentication.
+- No HTTPS/TLS termination or reverse-proxy configuration (and therefore no HSTS).
 - No file uploads (calibration certificates), no PDF/CSV export, no email/notifications.
 - No Docker setup or CI pipeline. No Netlify/Vercel/cloud deployment (see ADR-11).
 - No browser automation tests (UI checked manually via the in-app browser); automated tests are API/service level.
@@ -124,11 +130,11 @@ All items below are implemented end-to-end (React UI → FastAPI → SQLite) and
 - **Why**: Matches the brief's "track consumables by quantity / update available stock correctly" and makes the T-101 seed (stock 12, two already issued) natural. Low-stock alert at or below minimum is the safer shop-floor interpretation.
 - **Revisit if**: purchasing needs total-asset reporting or a formal scrap register.
 
-### ADR-8 — Per-user login with roles; server-derived audit identity
-- **Decision**: Add `users` (username, name, role `CLERK`/`SUPERVISOR`, salted PBKDF2-HMAC-SHA256 password hash) and `user_sessions` (SHA-256 hash of an opaque random bearer token, 12-hour expiry on the business clock). `POST /api/auth/login` returns the token; every business endpoint requires `Authorization: Bearer <token>`. Routers overwrite the audit `actor` with the signed-in user's name. Clerks can view/issue/return/reserve; supervisors additionally undo, correct/add master data and cancel reservations. The frontend hides controls the role cannot use.
-- **Alternatives**: (a) the original fixed "Tool Room Clerk" actor string sent by the client — rejected because any client could spoof the audit user and it gave no access control; (b) one shared password for everyone — simpler, but gives no individual accountability and no role separation; (c) JWT access tokens — avoids a sessions table but cannot be revoked server-side on logout without extra machinery; (d) OAuth/SSO — overkill for a LAN tool room.
-- **Why**: Directly closes the audit-identity gap, gives real (if simple) accountability for undo/corrections, uses only the Python standard library for hashing and random tokens, and stays explainable. Opaque server-side sessions make logout and expiry trivially enforceable.
-- **Revisit if**: the app moves beyond a trusted LAN, needs SSO/LDAP, password policy/reset flows, or multi-factor authentication — then add HTTPS, rate limiting, user administration and possibly an identity provider.
+### ADR-8 — Per-user login with roles; HttpOnly cookie sessions; server-derived audit identity
+- **Decision**: Add `users` (username, name, role `CLERK`/`SUPERVISOR`, salted PBKDF2-HMAC-SHA256 password hash) and `user_sessions` (SHA-256 hash of an opaque 256-bit random token, 12-hour expiry on the business clock). `POST /api/auth/login` puts the raw token in an **HttpOnly, SameSite=Strict** cookie (`tr_session`) and never returns it in JSON; a custom `X-CSRF-Protection: 1` header is required on cookie-authenticated writes. API clients may alternatively send `Authorization: Bearer`. Routers overwrite the audit `actor` with the signed-in user's name. Clerks can view/issue/return/reserve; supervisors additionally undo, correct/add master data and cancel reservations. The frontend hides controls the role cannot use.
+- **Alternatives**: (a) fixed actor string sent by the client — rejected: spoofable and no access control; (b) one shared password — no individual accountability or role separation; (c) bearer token in `localStorage` (first version of the login feature) — simple and works with the Vite proxy, but any XSS can read it and it cannot be scoped/HttpOnly; (d) JWT — cannot be revoked on logout without a denylist; (e) OAuth/SSO — overkill for a LAN tool room.
+- **Why**: HttpOnly cookies keep the credential out of JavaScript, so an XSS bug cannot exfiltrate the session. Opaque server-side sessions make logout, expiry and revocation trivial. The CSRF header + SameSite=Strict + no wildcard CORS together block cross-site request forgery without a token-in-JS scheme. Uses only the Python standard library.
+- **Revisit if**: the app moves beyond a trusted LAN or needs SSO/LDAP/MFA — then add HTTPS with `TOOLROOM_COOKIE_SECURE=true`, possibly move to per-request CSRF tokens or an identity provider.
 
 ### ADR-9 — Frontend structure and palette
 - **Decision**: React 19 + Vite 8 + Tailwind v4 (via `@tailwindcss/vite`); simple state-based page switching in `App.jsx` (including the Login ↔ app switch); small shared UI helpers; deep navy sidebar collapsing to a horizontal top bar under the `lg` breakpoint. The corporate palette is defined by overriding Tailwind theme tokens in `index.css` (`@theme`: `navy-*` scale, steel-blue `sky-*` scale, cool-grey `slate-100`) so all existing utility classes pick up the professional colours consistently.
@@ -149,6 +155,12 @@ All items below are implemented end-to-end (React UI → FastAPI → SQLite) and
 - **Revisit if**: a public demo link is required — then split the static frontend (Netlify is fine) from the API on a host with a persistent disk and HTTPS, switch SQLite to a managed database if multiple instances are needed, and harden auth (rate limiting, secure cookies/tokens) before exposing it. A Docker image on a plant server is also a natural next step.
 
 ---
+
+### ADR-12 — Defence-in-depth hardening and self-registration policy
+- **Decision**: (1) `POST /api/auth/register` is public (toggle `TOOLROOM_ALLOW_REGISTRATION=false`) and always creates a `CLERK`: the role is assigned by the server, never taken from the request. Password policy: ≥ 8 chars, at least one letter and one digit, not equal to the username; username regex `^[A-Za-z0-9_.-]{3,30}$`. (2) Failed logins are stored in `login_attempts`; 5 per username or 20 per IP in 15 minutes → 429 with `Retry-After`. (3) Hash format `pbkdf2_sha256$<iterations>$<hex>` at 600,000 iterations so cost can be raised later while legacy hashes still verify. (4) Security headers (CSP, nosniff, frame deny, referrer, permissions, COOP), `Cache-Control: no-store` on API responses, request size limit 1 MB, wildcard CORS removed, `/docs` disabled unless `TOOLROOM_ENABLE_DOCS=true`. (5) Login/logout/failure/block/registration events are audited.
+- **Alternatives**: (a) leave registration as an admin-only seeded account — rejected because the user explicitly asked for a Register button; (b) allow choosing a role at registration — rejected (privilege escalation); (c) in-memory rate limiting — lost on restart and not shared; DB-backed is simple and persistent; (d) keep wildcard CORS and docs enabled — unnecessary exposure since the SPA is same-origin.
+- **Why**: Balances the requested self-service registration with least privilege and adds standard web-hardening controls that are easy to demonstrate and test. A self-registered user can do daily clerk work but cannot undo, correct data or cancel reservations.
+- **Revisit if**: accounts should require supervisor approval, the app is exposed beyond the LAN, or behind a reverse proxy (then use trusted proxy headers for client IP, enable HTTPS/Secure cookie, consider password reset and MFA).
 
 ## Where the AI was wrong and how it was caught
 
@@ -177,3 +189,11 @@ All items below are implemented end-to-end (React UI → FastAPI → SQLite) and
    In `seed.main()` I first wrote `users_added = ensure_users(db)` after `seed_if_empty(db)`, but on a fresh database `seed()` had already created the users, so `users_added` would be `False` and the "default login accounts" message would not print after a first-time seed. Restructured with an explicit `seeded` flag so the message prints when the database was seeded or when accounts were added to an existing database.
 
 7. **Netlify assumption checked before acting.** The user asked whether to host on Netlify. Rather than wiring up a `netlify.toml`, I checked the architecture against Netlify's model (static + serverless, no persistent process/disk) and the brief's "LAN-only" requirement and advised against it; recorded as ADR-11.
+
+8. **Python 3.11 f-string syntax error (caught immediately by pytest import).**
+   In the new `auth.py` I wrote `item=f"username '{username or '(blank)}'"`. Nested quotes of the same type inside an f-string are only allowed from Python 3.12; this project runs on Python 3.11, so pytest failed at import with `SyntaxError: f-string: expecting '}'`. Fixed by extracting `label = username or "(blank)"` before the f-string.
+
+9. **Test isolation and outdated expectations after switching to cookie sessions (caught by failing tests).**
+   When the auth tests were rewritten for HttpOnly cookies: (a) the new `anon_client` fixture did not call `_fresh_db()`, so `test_inactive_account_cannot_sign_in` left `clerk` deactivated in the database and several later tests failed with "This account is no longer active" / 403; fixed by resetting the test DB in `anon_client` too. (b) `test_calibration_expiry_valid_through_entire_date_ist` still read `relogin.json()["token"]` — login no longer returns a token (it is set as a cookie), so the test had to be updated to rely on the cookie jar. (c) `test_audit_log_filters` expected exactly 5 seeded audit rows, but every sign-in now writes a `LOGIN_SUCCESS` row (6 rows) and a `2026-11-10` entry; the expectations were updated to include the login audit row.
+
+10. **Test-client-visible cookie detail.** The first version of the cookie test asserted cookie membership with `"tr_session" in client.cookies` and set a cookie on a fresh client without a domain; replaced with `cookies.get("tr_session")` and an explicit `Cookie` header for the replay test so the assertions do not depend on httpx's cookie-jar conveniences.

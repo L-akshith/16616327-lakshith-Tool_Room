@@ -190,9 +190,9 @@ def test_calibration_expiry_valid_through_entire_date_ist(client, monkeypatch):
     assert undo(client, txn_id).status_code == 200
     monkeypatch.setenv("TOOLROOM_BUSINESS_DATE", "2026-11-11")
     # Moving the business date forward a day also expires the 12-hour login session, so sign in again.
+    # The new session arrives as an HttpOnly cookie in the client's cookie jar.
     relogin = client.post("/api/auth/login", json={"username": "supervisor", "password": "super@123"})
     assert relogin.status_code == 200, relogin.text
-    client.headers.update({"Authorization": f"Bearer {relogin.json()['token']}"})
     r = issue(client, "G-010", "B-0101", "J-5501")
     assert r.status_code == 409
     assert "expired" in r.json()["detail"].lower()
@@ -602,8 +602,9 @@ def test_audit_log_filters(client):
     all_rows = client.get("/api/audit").json()
     assert "ISSUE_GAUGE" in all_rows["actions"]
 
-    # Seed audit actions: G-001 issue, G-003 issue, G-004 issue, T-101 issue, G-002 reservation = 5 rows.
-    assert all_rows["count"] == 5
+    # Seed audit actions: G-001 issue, G-003 issue, G-004 issue, T-101 issue, G-002 reservation = 5 rows,
+    # plus 1 LOGIN_SUCCESS row written when the supervisor test client signed in.
+    assert all_rows["count"] == 6
 
     seeded_anomaly = client.get("/api/audit", params={"q": "G-003"}).json()["items"]
     assert len(seeded_anomaly) == 1
@@ -612,7 +613,8 @@ def test_audit_log_filters(client):
 
     assert len(client.get("/api/audit", params={"operator": "karthik"}).json()["items"]) == 1
     assert client.get("/api/audit", params={"action": "RESERVE_GAUGE"}).json()["count"] == 1
-    assert client.get("/api/audit", params={"date_from": "2026-11-10"}).json()["count"] == 0
+    date_today = client.get("/api/audit", params={"date_from": "2026-11-10"}).json()["items"]
+    assert [a["action"] for a in date_today] == ["LOGIN_SUCCESS"]
     assert client.get("/api/audit", params={"date_from": "2026-11-05", "date_to": "2026-11-05"}).json()["count"] == 1
     assert client.get("/api/audit", params={"user": "nobody"}).json()["count"] == 0
 

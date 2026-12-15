@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { api, clearAuth, getStoredUser, getToken, setStoredUser } from './api'
+import { api } from './api'
 import Dashboard from './pages/Dashboard'
 import Workbench from './pages/Workbench'
 import Gauges from './pages/Gauges'
@@ -51,8 +51,10 @@ function Brand({ compact = false }) {
 }
 
 export default function App() {
-  const [user, setUser] = useState(() => (getToken() ? getStoredUser() : null))
-  const [checking, setChecking] = useState(() => !!getToken())
+  // No credentials are kept in JavaScript-accessible storage: the HttpOnly session
+  // cookie is sent automatically, and the signed-in user is fetched from /auth/me.
+  const [user, setUser] = useState(null)
+  const [checking, setChecking] = useState(true)
   const [page, setPage] = useState('dashboard')
   const [meta, setMeta] = useState(null)
 
@@ -66,19 +68,12 @@ export default function App() {
     return () => window.removeEventListener('toolroom:unauthorized', onUnauthorized)
   }, [])
 
-  // Validate a stored token against the server on page load.
+  // Ask the server who we are (the HttpOnly cookie, if valid, authenticates this call).
   useEffect(() => {
-    if (!getToken()) {
-      setChecking(false)
-      return
-    }
     let cancelled = false
     api('/auth/me')
       .then((res) => {
-        if (!cancelled) {
-          setUser(res.user)
-          setStoredUser(res.user)
-        }
+        if (!cancelled) setUser(res.user)
       })
       .catch(() => {
         if (!cancelled) setUser(null)
@@ -105,9 +100,8 @@ export default function App() {
     try {
       await api('/auth/logout', { method: 'POST' })
     } catch {
-      /* session may already be gone; clear locally regardless */
+      /* session may already be gone; return to the login screen regardless */
     }
-    clearAuth()
     setUser(null)
     setMeta(null)
   }

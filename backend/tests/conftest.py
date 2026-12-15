@@ -33,18 +33,24 @@ def _fresh_db():
 
 @pytest.fixture()
 def client():
-    """Signed-in TestClient (Supervisor). The bearer token is set as a default header."""
+    """Signed-in TestClient (Supervisor) using the HttpOnly session cookie.
+
+    The TestClient cookie jar keeps `tr_session` after login; the custom CSRF header is
+    sent by default because the frontend does the same on every request.
+    """
     _fresh_db()
     with TestClient(app) as c:
         login = c.post("/api/auth/login", json={"username": "supervisor", "password": "super@123"})
         assert login.status_code == 200, login.text
-        c.headers.update({"Authorization": f"Bearer {login.json()['token']}"})
+        assert c.cookies.get("tr_session")
+        c.headers.update({"X-CSRF-Protection": "1"})
         yield c
 
 
 @pytest.fixture()
 def anon_client():
-    """Unauthenticated TestClient for auth tests."""
+    """Unauthenticated TestClient with a fresh database (for auth tests)."""
+    _fresh_db()
     yield TestClient(app)
 
 

@@ -1,46 +1,71 @@
 import { useRef, useState } from 'react'
-import { api, setToken, setStoredUser } from '../api'
+import { api } from '../api'
 import { Alert, Field, btnPrimary, inputClass } from '../components/ui'
 
-const DEMO_ACCOUNTS = [
-  { username: 'clerk', password: 'clerk@123', label: 'Tool Room Clerk', detail: 'Issue, return, reserve, view' },
-  { username: 'supervisor', password: 'super@123', label: 'Supervisor', detail: 'Everything + undo, corrections, cancel reservations' },
-]
+const EMPTY_SIGN_IN = { username: '', password: '' }
+const EMPTY_REGISTER = { name: '', username: '', password: '', confirm: '' }
 
 export default function Login({ onLogin }) {
-  const [username, setUsername] = useState('')
-  const [password, setPassword] = useState('')
+  const [mode, setMode] = useState('login') // 'login' | 'register'
+  const [signIn, setSignIn] = useState(EMPTY_SIGN_IN)
+  const [register, setRegister] = useState(EMPTY_REGISTER)
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
   const passwordRef = useRef(null)
 
-  const submit = async (e) => {
+  const switchMode = (next) => {
+    setMode(next)
+    setError('')
+  }
+
+  const submitSignIn = async (e) => {
     e.preventDefault()
     setError('')
-    if (!username.trim() || !password) {
+    if (!signIn.username.trim() || !signIn.password) {
       setError('Enter your username and password.')
       return
     }
     setBusy(true)
     try {
-      const res = await api('/auth/login', { method: 'POST', body: { username: username.trim(), password } })
-      setToken(res.token)
-      setStoredUser(res.user)
+      const res = await api('/auth/login', { method: 'POST', body: { username: signIn.username.trim(), password: signIn.password } })
       onLogin(res.user)
     } catch (err) {
       setError(err.message)
-      setPassword('')
-      passwordRef.current?.focus()
+      setSignIn((s) => ({ ...s, password: '' }))
+      setTimeout(() => passwordRef.current?.focus(), 0)
     } finally {
       setBusy(false)
     }
   }
 
-  const fillDemo = (account) => {
-    setUsername(account.username)
-    setPassword(account.password)
+  const submitRegister = async (e) => {
+    e.preventDefault()
     setError('')
+    if (!register.name.trim() || !register.username.trim() || !register.password) {
+      setError('Full name, username and password are required.')
+      return
+    }
+    if (register.password !== register.confirm) {
+      setError('Passwords do not match. Re-enter the same password in both fields.')
+      return
+    }
+    setBusy(true)
+    try {
+      const res = await api('/auth/register', {
+        method: 'POST',
+        body: { name: register.name.trim(), username: register.username.trim(), password: register.password },
+      })
+      onLogin(res.user)
+    } catch (err) {
+      setError(err.message)
+    } finally {
+      setBusy(false)
+    }
   }
+
+  const registering = mode === 'register'
+  const setReg = (key) => (e) => setRegister((r) => ({ ...r, [key]: e.target.value }))
+  const setIn = (key) => (e) => setSignIn((s) => ({ ...s, [key]: e.target.value }))
 
   return (
     <div className="flex min-h-screen items-center justify-center bg-navy-900 p-4">
@@ -56,9 +81,11 @@ export default function Login({ onLogin }) {
         </div>
 
         <div className="rounded-lg border border-white/10 bg-white p-6 shadow-xl sm:p-8">
-          <h1 className="text-xl font-bold text-slate-900">Sign in</h1>
+          <h1 className="text-xl font-bold text-slate-900">{registering ? 'Create account' : 'Sign in'}</h1>
           <p className="mt-1 text-sm text-slate-500">
-            Tool Room Gauge &amp; Cutting-Tool Manager — authorised personnel only.
+            {registering
+              ? 'New accounts are created with the Tool Room Clerk role. A supervisor can perform undo, corrections and reservation cancellations.'
+              : 'Tool Room Gauge & Cutting-Tool Manager — authorised personnel only.'}
           </p>
 
           {error && (
@@ -67,59 +94,101 @@ export default function Login({ onLogin }) {
             </Alert>
           )}
 
-          <form onSubmit={submit} className="mt-5 space-y-4" autoComplete="on">
-            <Field label="Username">
-              <input
-                className={`${inputClass} py-2.5 text-base`}
-                value={username}
-                onChange={(e) => setUsername(e.target.value)}
-                onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); passwordRef.current?.focus() } }}
-                placeholder="e.g. clerk"
-                autoComplete="username"
-                autoCapitalize="none"
-                spellCheck={false}
-                autoFocus
-              />
-            </Field>
-            <Field label="Password">
-              <input
-                ref={passwordRef}
-                type="password"
-                className={`${inputClass} py-2.5 text-base`}
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                placeholder="Enter password"
-                autoComplete="current-password"
-              />
-            </Field>
-            <button type="submit" className={`${btnPrimary} w-full py-2.5 text-base`} disabled={busy}>
-              {busy ? 'Signing in…' : 'Sign in'}
-            </button>
-          </form>
+          {!registering ? (
+            <form onSubmit={submitSignIn} className="mt-5 space-y-4" autoComplete="on">
+              <Field label="Username">
+                <input
+                  className={`${inputClass} py-2.5 text-base`}
+                  value={signIn.username}
+                  onChange={setIn('username')}
+                  onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); passwordRef.current?.focus() } }}
+                  placeholder="Enter your username"
+                  autoComplete="username"
+                  autoCapitalize="none"
+                  spellCheck={false}
+                  autoFocus
+                />
+              </Field>
+              <Field label="Password">
+                <input
+                  ref={passwordRef}
+                  type="password"
+                  className={`${inputClass} py-2.5 text-base`}
+                  value={signIn.password}
+                  onChange={setIn('password')}
+                  placeholder="Enter your password"
+                  autoComplete="current-password"
+                />
+              </Field>
+              <button type="submit" className={`${btnPrimary} w-full py-2.5 text-base`} disabled={busy}>
+                {busy ? 'Signing in…' : 'Sign in'}
+              </button>
+            </form>
+          ) : (
+            <form onSubmit={submitRegister} className="mt-5 space-y-4" autoComplete="off">
+              <Field label="Full name">
+                <input
+                  className={`${inputClass} py-2.5 text-base`}
+                  value={register.name}
+                  onChange={setReg('name')}
+                  placeholder="e.g. Asha Verma"
+                  autoComplete="name"
+                  autoFocus
+                />
+              </Field>
+              <Field label="Username" hint="3–30 characters: letters, numbers, dot, dash or underscore.">
+                <input
+                  className={`${inputClass} py-2.5 text-base`}
+                  value={register.username}
+                  onChange={setReg('username')}
+                  placeholder="Choose a username"
+                  autoComplete="username"
+                  autoCapitalize="none"
+                  spellCheck={false}
+                />
+              </Field>
+              <Field label="Password" hint="At least 8 characters, including a letter and a number.">
+                <input
+                  type="password"
+                  className={`${inputClass} py-2.5 text-base`}
+                  value={register.password}
+                  onChange={setReg('password')}
+                  placeholder="Create a password"
+                  autoComplete="new-password"
+                />
+              </Field>
+              <Field label="Confirm password">
+                <input
+                  type="password"
+                  className={`${inputClass} py-2.5 text-base`}
+                  value={register.confirm}
+                  onChange={setReg('confirm')}
+                  placeholder="Re-enter the password"
+                  autoComplete="new-password"
+                />
+              </Field>
+              <button type="submit" className={`${btnPrimary} w-full py-2.5 text-base`} disabled={busy}>
+                {busy ? 'Creating account…' : 'Create account'}
+              </button>
+            </form>
+          )}
 
-          <div className="mt-6 border-t border-slate-200 pt-4">
-            <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">Demo accounts (seeded)</div>
-            <div className="mt-2 space-y-2">
-              {DEMO_ACCOUNTS.map((acc) => (
-                <button
-                  key={acc.username}
-                  type="button"
-                  onClick={() => fillDemo(acc)}
-                  className="flex w-full items-start justify-between gap-3 rounded-md border border-slate-200 bg-slate-50 px-3 py-2 text-left hover:border-sky-300 hover:bg-sky-50"
-                >
-                  <span>
-                    <span className="block text-sm font-semibold text-slate-800">{acc.label}</span>
-                    <span className="block text-xs text-slate-500">{acc.detail}</span>
-                  </span>
-                  <span className="shrink-0 font-mono text-[11px] leading-5 text-slate-600">
-                    {acc.username}
-                    <br />
-                    {acc.password}
-                  </span>
+          <div className="mt-6 border-t border-slate-200 pt-4 text-center text-sm text-slate-600">
+            {registering ? (
+              <>
+                Already have an account?{' '}
+                <button type="button" onClick={() => switchMode('login')} className="font-semibold text-sky-700 hover:text-sky-800 hover:underline">
+                  Sign in
                 </button>
-              ))}
-            </div>
-            <p className="mt-2 text-[11px] text-slate-500">Click an account to fill the form. Credentials can be changed before first start (see README).</p>
+              </>
+            ) : (
+              <>
+                New user?{' '}
+                <button type="button" onClick={() => switchMode('register')} className="font-semibold text-sky-700 hover:text-sky-800 hover:underline">
+                  Register
+                </button>
+              </>
+            )}
           </div>
         </div>
 

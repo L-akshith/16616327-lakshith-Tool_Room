@@ -11,6 +11,12 @@ class LoginRequest(BaseModel):
     password: str = Field(min_length=1, max_length=200)
 
 
+class RegisterRequest(BaseModel):
+    username: str = Field(min_length=1, max_length=40)
+    name: str = Field(min_length=1, max_length=80)
+    password: str = Field(min_length=1, max_length=200)  # full policy checked in auth.validate_password
+
+
 class IssueRequest(BaseModel):
     code: str = Field(min_length=1, max_length=40)
     employee: str = Field(min_length=1, max_length=80, description="Operator badge or name")

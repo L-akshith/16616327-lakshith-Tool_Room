@@ -1,37 +1,16 @@
-// Tiny fetch wrapper with bearer-token authentication.
-// The token comes from POST /api/auth/login and is sent as
-// `Authorization: Bearer <token>` on every request. On a 401 the stored
-// credentials are cleared and a `toolroom:unauthorized` event is emitted so
-// the App can return to the login screen.
-const TOKEN_KEY = 'toolroom_token'
-const USER_KEY = 'toolroom_user'
-
-export const getToken = () => localStorage.getItem(TOKEN_KEY)
-export const setToken = (token) => localStorage.setItem(TOKEN_KEY, token)
-
-export function getStoredUser() {
-  try {
-    return JSON.parse(localStorage.getItem(USER_KEY) || 'null')
-  } catch {
-    return null
-  }
-}
-
-export function setStoredUser(user) {
-  if (user) localStorage.setItem(USER_KEY, JSON.stringify(user))
-  else localStorage.removeItem(USER_KEY)
-}
-
-export function clearAuth() {
-  localStorage.removeItem(TOKEN_KEY)
-  localStorage.removeItem(USER_KEY)
-}
-
+// Cookie-session fetch wrapper.
+//
+// The session lives in an HttpOnly cookie (`tr_session`) that the browser sends
+// automatically — no token is ever stored or readable by JavaScript, which
+// protects it from XSS. Every request includes the custom `X-CSRF-Protection: 1`
+// header; the server requires it on cookie-authenticated POST/PATCH requests
+// (CSRF defence, since cross-site forms cannot add custom headers).
+//
+// On a 401 from a business endpoint we emit `toolroom:unauthorized` so the App
+// returns to the sign-in screen.
 export async function api(path, { method = 'GET', body } = {}) {
-  const headers = {}
-  const token = getToken()
-  if (token) headers.Authorization = `Bearer ${token}`
-  const options = { method, headers }
+  const headers = { 'X-CSRF-Protection': '1' }
+  const options = { method, headers, credentials: 'same-origin' }
   if (body !== undefined) {
     headers['Content-Type'] = 'application/json'
     options.body = JSON.stringify(body)
@@ -54,8 +33,7 @@ export async function api(path, { method = 'GET', body } = {}) {
     if (typeof detail === 'string') message = detail
     else if (Array.isArray(detail)) message = detail.map((d) => d.msg || JSON.stringify(d)).join('; ')
     else message = `Request failed (HTTP ${res.status})`
-    if (res.status === 401 && path !== '/auth/login') {
-      clearAuth()
+    if (res.status === 401 && !path.startsWith('/auth/')) {
       window.dispatchEvent(new Event('toolroom:unauthorized'))
     }
     const error = new Error(message)

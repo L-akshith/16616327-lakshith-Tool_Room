@@ -273,3 +273,9 @@ _Assistant answered the Netlify question in text and asked a scope question via 
 ```text
 Per-user login with roles (Recommended)
 ```
+
+## Prompt 5
+
+```text
+remove the demo label from sign in page ,keep register button so that new user can register also work on security of the application which is more important also in the top of web page replace browser icon with tr logo
+```
