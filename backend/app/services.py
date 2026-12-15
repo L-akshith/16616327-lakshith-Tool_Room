@@ -527,6 +527,7 @@ def issue_item(db: Session, req: IssueRequest) -> dict:
                 f"Gauge {g.gauge_id} was just issued or changed by another transaction. "
                 "Duplicate issuance prevented — refresh and check the current status.",
             )
+        db.refresh(g)  # keep the in-session ORM object in sync with the conditional UPDATE
 
         extra = ""
         reservation_id = None
@@ -584,6 +585,7 @@ def issue_item(db: Session, req: IssueRequest) -> dict:
             409,
             f"Insufficient stock for {t.tool_id} ({t.description}): requested {qty}, available {available}.",
         )
+    db.refresh(t)
     txn = Transaction(
         txn_type=TXN_ISSUE,
         item_type=ITEM_TOOL,
@@ -654,6 +656,7 @@ def return_items(db: Session, req: ReturnRequest) -> dict:
             if result.rowcount != 1:
                 db.rollback()
                 raise HTTPException(409, f"Gauge {g.gauge_id} changed concurrently. Refresh and retry.")
+            db.refresh(g)
             txn = Transaction(
                 txn_type=TXN_RETURN,
                 item_type=ITEM_GAUGE,
@@ -713,6 +716,7 @@ def return_items(db: Session, req: ReturnRequest) -> dict:
                 if result.rowcount != 1:  # pragma: no cover - defensive
                     db.rollback()
                     raise HTTPException(409, f"Cutting tool {t.tool_id} not found.")
+                db.refresh(t)
             txn = Transaction(
                 txn_type=TXN_RETURN,
                 item_type=ITEM_TOOL,
@@ -810,6 +814,7 @@ def undo_transaction(db: Session, txn_id: int, req: UndoRequest) -> dict:
             if result.rowcount != 1:
                 db.rollback()
                 raise HTTPException(409, f"Gauge {g.gauge_id} changed concurrently. Refresh and retry.")
+            db.refresh(g)
             new_txn = Transaction(
                 txn_type=TXN_UNDO,
                 item_type=ITEM_GAUGE,
@@ -854,6 +859,7 @@ def undo_transaction(db: Session, txn_id: int, req: UndoRequest) -> dict:
             if result.rowcount != 1:
                 db.rollback()
                 raise HTTPException(409, f"Gauge {g.gauge_id} changed concurrently. Refresh and retry.")
+            db.refresh(g)
             new_txn = Transaction(
                 txn_type=TXN_UNDO,
                 item_type=ITEM_GAUGE,
@@ -903,6 +909,7 @@ def undo_transaction(db: Session, txn_id: int, req: UndoRequest) -> dict:
             if result.rowcount != 1:  # pragma: no cover
                 db.rollback()
                 raise HTTPException(409, f"Cutting tool {t.tool_id} not found.")
+            db.refresh(t)
             new_txn = Transaction(
                 txn_type=TXN_UNDO,
                 item_type=ITEM_TOOL,
@@ -948,6 +955,7 @@ def undo_transaction(db: Session, txn_id: int, req: UndoRequest) -> dict:
                         f"Cannot undo return of {t.tool_id}: not enough stock on hand (available {stock_now}) "
                         f"to reverse {txn.good_qty} good unit(s) back out.",
                     )
+                db.refresh(t)
             new_txn = Transaction(
                 txn_type=TXN_UNDO,
                 item_type=ITEM_TOOL,
@@ -1028,6 +1036,7 @@ def create_reservation(db: Session, req: ReservationCreate) -> dict:
             409,
             f"Gauge {g.gauge_id} was just reserved or issued by another transaction. Conflicting reservation prevented.",
         )
+    db.refresh(g)
     now = clock.now()
     res = Reservation(
         gauge_id=g.id,
@@ -1076,6 +1085,7 @@ def cancel_reservation(db: Session, res_id: int, req: CancelRequest) -> dict:
         if result.rowcount != 1:
             db.rollback()
             raise HTTPException(409, f"Gauge {g.gauge_id} changed concurrently. Refresh and retry.")
+        db.refresh(g)
     res.status = RES_CANCELLED
     add_audit(
         db,
