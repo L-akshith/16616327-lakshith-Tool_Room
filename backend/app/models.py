@@ -43,6 +43,9 @@ ITEM_TOOL = "TOOL"
 TXN_ACTIVE = "ACTIVE"
 TXN_UNDONE = "UNDONE"
 
+ROLE_CLERK = "CLERK"
+ROLE_SUPERVISOR = "SUPERVISOR"
+
 
 class Employee(Base):
     __tablename__ = "employees"
@@ -147,3 +150,30 @@ class AuditLog(Base):
     reason: Mapped[str | None] = mapped_column(Text, nullable=True)
     details: Mapped[str | None] = mapped_column(Text, nullable=True)
     related_txn_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+
+
+class User(Base):
+    """Application login account (tool-room staff). Separate from shop-floor operators."""
+
+    __tablename__ = "users"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    username: Mapped[str] = mapped_column(String(40), unique=True, index=True)
+    name: Mapped[str] = mapped_column(String(80))
+    role: Mapped[str] = mapped_column(String(20), default=ROLE_CLERK)  # CLERK | SUPERVISOR
+    password_hash: Mapped[str] = mapped_column(String(128))
+    password_salt: Mapped[str] = mapped_column(String(64))
+    active: Mapped[bool] = mapped_column(Boolean, default=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class UserSession(Base):
+    """Server-side login sessions. Only the SHA-256 hash of the bearer token is stored."""
+
+    __tablename__ = "user_sessions"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))

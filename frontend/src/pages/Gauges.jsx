@@ -15,7 +15,7 @@ const STATUS_FILTERS = [
 
 const emptyAdd = { gauge_id: '', description: '', serial_number: '', calibration_expiry: '', calibration_sent_date: '', status: 'AVAILABLE' }
 
-export default function Gauges() {
+export default function Gauges({ canManage = false }) {
   const [items, setItems] = useState([])
   const [search, setSearch] = useState('')
   const [statusFilter, setStatusFilter] = useState('')
@@ -121,7 +121,7 @@ export default function Gauges() {
       <Card
         title={`Gauge register (${items.length})`}
         subtitle="Searchable inventory · calibration dates valid through the whole stated day (IST) · due-soon window is 7 days"
-        right={<button type="button" className={btnPrimary} onClick={openAdd}>+ Add gauge</button>}
+        right={canManage ? <button type="button" className={btnPrimary} onClick={openAdd}>+ Add gauge</button> : <span className="text-xs text-slate-500">Supervisor role required to add or correct gauges</span>}
         bodyClassName="p-0"
       >
         <div className="flex flex-col gap-2 border-b border-slate-200 p-3 sm:flex-row">
@@ -191,7 +191,11 @@ export default function Gauges() {
                     )}
                   </td>
                   <td className="px-3 py-3 text-right">
-                    <button type="button" className={btnSmall} onClick={() => openEdit(g)}>Edit / correct</button>
+                    {canManage ? (
+                      <button type="button" className={btnSmall} onClick={() => openEdit(g)}>Edit / correct</button>
+                    ) : (
+                      <span className="text-xs text-slate-400">View only</span>
+                    )}
                   </td>
                 </tr>
               ))}

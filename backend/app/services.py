@@ -1475,3 +1475,4 @@ def init_database() -> None:
     Base.metadata.create_all(bind=engine)
     with SessionLocal() as session:
         seed_module.seed_if_empty(session)
+        seed_module.ensure_users(session)  # also adds default logins to an existing database

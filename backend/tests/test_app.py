@@ -27,7 +27,7 @@ from app.models import (
 )
 from app.schemas import IssueRequest, ReturnItem, ReturnRequest, UndoRequest
 
-ACTOR = "Tool Room Clerk"
+ACTOR = "Vikram Rao"  # name of the seeded Supervisor account used by the `client` fixture
 
 
 def issue(client, code, employee, job_no="J-5501", qty=1):
@@ -189,6 +189,10 @@ def test_calibration_expiry_valid_through_entire_date_ist(client, monkeypatch):
     txn_id = r.json()["transaction"]["id"]
     assert undo(client, txn_id).status_code == 200
     monkeypatch.setenv("TOOLROOM_BUSINESS_DATE", "2026-11-11")
+    # Moving the business date forward a day also expires the 12-hour login session, so sign in again.
+    relogin = client.post("/api/auth/login", json={"username": "supervisor", "password": "super@123"})
+    assert relogin.status_code == 200, relogin.text
+    client.headers.update({"Authorization": f"Bearer {relogin.json()['token']}"})
     r = issue(client, "G-010", "B-0101", "J-5501")
     assert r.status_code == 409
     assert "expired" in r.json()["detail"].lower()

@@ -4,7 +4,7 @@ _Last updated: 2026-12-15_
 
 ## What works (verified)
 
-All items below are implemented end-to-end (React UI → FastAPI → SQLite) and covered by the 24 pytest tests in `backend/tests/test_app.py` unless marked "UI".
+All items below are implemented end-to-end (React UI → FastAPI → SQLite) and covered by the 31 pytest tests in `backend/tests/test_app.py` and `backend/tests/test_auth.py` unless marked "UI".
 
 **Dashboard**
 - Total gauges, available, issued, reserved, in calibration, damaged, calibration due soon (≤ 7 days), expired, cutting-tool units in stock, low-stock count, currently issued gauges and tools, upcoming reservations, recent activity. Auto-refresh every 30 s (UI).
@@ -38,17 +38,28 @@ All items below are implemented end-to-end (React UI → FastAPI → SQLite) and
 - No delete endpoints; filters by action, operator, user, free text, date range.
 - Transaction ledger with Undo (compensating `UNDO` entry, original marked `UNDONE`, audit row), with reversal-possibility checks.
 
+**Login & roles (added after the first working version, at the user's request)**
+- Login page (`/api/auth/login`) with username + password; seeded accounts `clerk` / `clerk@123` (Priya Nair, CLERK) and `supervisor` / `super@123` (Vikram Rao, SUPERVISOR). Invalid credentials return 401 "Invalid username or password." (identical for unknown user and wrong password).
+- Passwords stored as salted PBKDF2-HMAC-SHA256 (200,000 iterations) hashes; login issues an opaque random bearer token and only its SHA-256 hash is stored in `user_sessions`, valid 12 hours on the business clock; `/api/auth/logout` revokes it server-side.
+- All business endpoints return 401 without a valid token; `GET /api/health` and `POST /api/auth/login` stay public.
+- Role enforcement: clerks can view, issue, return and create reservations; only supervisors can undo, add/correct gauges and tools, or cancel reservations (403 for clerks). The UI hides those controls for clerks ("View only" / "Supervisor only").
+- Audit `user` and ledger `actor` are overwritten server-side with the signed-in user's name — a spoofed `actor` in the request body is ignored (tested).
+- Existing databases are upgraded automatically on start: `users`/`user_sessions` tables are created and the default accounts added without touching existing data.
+- Verified in the browser: login page → clerk sign-in (header "Priya Nair CLERK", 0 Undo buttons, 4 "Supervisor only" labels in the ledger) → sign out → supervisor sign-in (header "Vikram Rao SUPERVISOR", 4 Undo buttons) → all pages load with no console errors. Automated: 7 new auth/role tests in `tests/test_auth.py`.
+
 **Concurrency**
 - `BEGIN IMMEDIATE` (WAL + busy timeout) serializes writers; conditional UPDATE compare-and-set for gauge status, reservations and stock; partial unique index for active reservations.
 - Tested with real threads: two simultaneous issues of G-005 → exactly one 200 and one 409, one ledger row; simultaneous reservations → one winner; 3 simultaneous tool issues of 2 units from stock 3 → one winner, stock never negative.
 
-**Setup**
+**Setup / UI**
 - Backend serves the built React app on port 8000; LAN reachability verified at `http://<host-ip>:8000/api/health` and `/`.
-- UI flows exercised in a real browser: dashboard render, issue G-005 to Ravi on J-5501, duplicate scan blocked with clear message, return of 2 × T-101 (good) updated stock 12 → 14.
+- UI flows exercised in a real browser: dashboard render, issue G-005 to Ravi on J-5501, duplicate scan blocked with clear message, return of 2 × T-101 (good) updated stock 12 → 14, login/logout and role-gated buttons for clerk vs supervisor.
+- Corporate palette applied via Tailwind v4 `@theme`: navy `#0B2545`/`#13315C` sidebar, cool-grey `#F2F4F7` workspace, muted steel-blue primary `#1D6FA5`, conventional emerald/amber/rose status colours.
 
 ## What partly works / limitations
 
-- **Authentication/authorisation**: none. Audit `user` is always "Tool Room Clerk" (sent by the client). Suitable for a trusted LAN demo, not for production.
+- **User management**: accounts are seeded (`clerk`, `supervisor`); there is no screen to add/deactivate users or change passwords (re-seeding with `app.seed --reset` restores defaults, or set `TOOLROOM_SEED_*_PASSWORD` before the first seeding).
+- **Login hardening**: no rate limiting / account lockout, no "remember me", session token kept in `localStorage`, no HTTPS (plain HTTP on the LAN). Fine for the assessment; revisit for production.
 - **Reservation undo**: reservations are cancelled (audited) rather than having a generic "undo"; an undo of a fulfilling issue restores the reservation. This is intentional and documented in ASSUMPTIONS #13.
 - **Reservation ↔ job**: a reservation records a job, but fulfilment only checks the operator (any active job can be chosen when issuing).
 - **Employee and job administration**: seeded and displayed (with items held per employee) but there is no UI to add/deactivate employees, change exit dates or close jobs. Backend has read endpoints only for these.
@@ -59,9 +70,10 @@ All items below are implemented end-to-end (React UI → FastAPI → SQLite) and
 
 ## What I did not do
 
-- No login, roles, password/PIN hashing or session management.
+- No user-management / change-password / forgot-password screens, no password policy enforcement, login rate limiting or account lockout.
+- No HTTPS/TLS termination or reverse-proxy configuration.
 - No file uploads (calibration certificates), no PDF/CSV export, no email/notifications.
-- No Docker setup or CI pipeline.
+- No Docker setup or CI pipeline. No Netlify/Vercel/cloud deployment (see ADR-11).
 - No browser automation tests (UI checked manually via the in-app browser); automated tests are API/service level.
 - No editing/deleting of employees, jobs, or existing audit/ledger rows (deletes are deliberately impossible).
 - No scrap/purchasing workflow for worn/scrapped/consumed tools beyond recording them in the ledger and audit log.
@@ -112,23 +124,29 @@ All items below are implemented end-to-end (React UI → FastAPI → SQLite) and
 - **Why**: Matches the brief's "track consumables by quantity / update available stock correctly" and makes the T-101 seed (stock 12, two already issued) natural. Low-stock alert at or below minimum is the safer shop-floor interpretation.
 - **Revisit if**: purchasing needs total-asset reporting or a formal scrap register.
 
-### ADR-8 — No authentication in scope; client-supplied actor string
-- **Decision**: The UI sends `actor: "Tool Room Clerk"`; backend stores it as `audit_logs.user`. API accepts an `actor` field on mutating requests.
-- **Alternatives**: Simple badge-PIN login with sessions/JWT; HTTP Basic; no user field at all.
-- **Why**: Authentication was not part of the brief and would consume the limited time; the audit record model already has a `user` column ready for a real identity.
-- **Revisit if**: used beyond a trusted LAN demo — add real login and derive `user` from the authenticated session instead of the request body.
+### ADR-8 — Per-user login with roles; server-derived audit identity
+- **Decision**: Add `users` (username, name, role `CLERK`/`SUPERVISOR`, salted PBKDF2-HMAC-SHA256 password hash) and `user_sessions` (SHA-256 hash of an opaque random bearer token, 12-hour expiry on the business clock). `POST /api/auth/login` returns the token; every business endpoint requires `Authorization: Bearer <token>`. Routers overwrite the audit `actor` with the signed-in user's name. Clerks can view/issue/return/reserve; supervisors additionally undo, correct/add master data and cancel reservations. The frontend hides controls the role cannot use.
+- **Alternatives**: (a) the original fixed "Tool Room Clerk" actor string sent by the client — rejected because any client could spoof the audit user and it gave no access control; (b) one shared password for everyone — simpler, but gives no individual accountability and no role separation; (c) JWT access tokens — avoids a sessions table but cannot be revoked server-side on logout without extra machinery; (d) OAuth/SSO — overkill for a LAN tool room.
+- **Why**: Directly closes the audit-identity gap, gives real (if simple) accountability for undo/corrections, uses only the Python standard library for hashing and random tokens, and stays explainable. Opaque server-side sessions make logout and expiry trivially enforceable.
+- **Revisit if**: the app moves beyond a trusted LAN, needs SSO/LDAP, password policy/reset flows, or multi-factor authentication — then add HTTPS, rate limiting, user administration and possibly an identity provider.
 
-### ADR-9 — Frontend structure
-- **Decision**: React 19 + Vite 8 + Tailwind v4 (via `@tailwindcss/vite`); simple state-based page switching in `App.jsx`; small shared UI helpers; dark navy sidebar collapsing to a horizontal top bar under the `lg` breakpoint.
-- **Alternatives**: React Router; component library (MUI/AntD); plain CSS.
-- **Why**: Seven top-level pages do not need a router; Tailwind keeps the bundle small and styling consistent; fewer dependencies means fewer failure points during a timed assessment.
-- **Revisit if**: deep links/URLs per page or more complex navigation state are required.
+### ADR-9 — Frontend structure and palette
+- **Decision**: React 19 + Vite 8 + Tailwind v4 (via `@tailwindcss/vite`); simple state-based page switching in `App.jsx` (including the Login ↔ app switch); small shared UI helpers; deep navy sidebar collapsing to a horizontal top bar under the `lg` breakpoint. The corporate palette is defined by overriding Tailwind theme tokens in `index.css` (`@theme`: `navy-*` scale, steel-blue `sky-*` scale, cool-grey `slate-100`) so all existing utility classes pick up the professional colours consistently.
+- **Alternatives**: React Router; component library (MUI/AntD); plain CSS with custom properties; hand-editing every colour class.
+- **Why**: Login/logout and seven pages do not need a router; overriding theme tokens changes the whole UI in one place while keeping Tailwind's contrast conventions; fewer dependencies means fewer failure points.
+- **Revisit if**: deep links/URLs per page are required, or a full design system with dark mode is needed.
 
 ### ADR-10 — Tool returns are checked against an operator's total outstanding, not per job
 - **Decision**: A tool return is validated against `outstanding(operator, tool)` across all jobs; job on a return is optional context.
 - **Alternatives**: Require the return to reference the exact issuing job and check per-job outstanding.
 - **Why**: Operators may hold the same consumable from more than one job; job-level tracking would block valid shop-floor returns. The requirement is to update stock correctly and prevent over-returns, which this does.
 - **Revisit if**: costing requires per-job consumption reconciliation (then allocate returns to jobs).
+
+### ADR-11 — Hosting stays LAN-only (single uvicorn process); no Netlify deployment
+- **Decision**: Keep the deployment as one `uvicorn --host 0.0.0.0 --port 8000` process serving the FastAPI API and the built React assets from the same origin, on the factory LAN. Do not deploy to Netlify.
+- **Alternatives**: Netlify (static hosting + serverless functions); Netlify for the frontend only plus a backend on a persistent-disk PaaS (Render/Railway/Fly.io); container on a plant server.
+- **Why**: Netlify cannot run a long-lived uvicorn/FastAPI process with a persistent SQLite file (ephemeral filesystem, no persistent disk), so the current backend is not deployable there without a rewrite/storage change. The brief also explicitly asks for a LAN-only application. Keeping everything on one origin avoids CORS/proxy complexity and keeps the audit database on-premises.
+- **Revisit if**: a public demo link is required — then split the static frontend (Netlify is fine) from the API on a host with a persistent disk and HTTPS, switch SQLite to a managed database if multiple instances are needed, and harden auth (rate limiting, secure cookies/tokens) before exposing it. A Docker image on a plant server is also a natural next step.
 
 ---
 
@@ -151,3 +169,11 @@ All items below are implemented end-to-end (React UI → FastAPI → SQLite) and
 
 4. **Reservation list returned stale gauge status in its response.**
    Same root cause as item 1 (`reservation_view` reused the cached `Gauge` object). Fixed by the same `db.refresh(g)` in `create_reservation` / `cancel_reservation`; the UI reloads lists after mutations so it was not visible there, but the API response was wrong before the fix.
+
+5. **Login session vs. business date in the expiry-boundary test (caught by tests).**
+   After adding authentication, `test_calibration_expiry_valid_through_entire_date_ist` failed with `401 Unauthorized` instead of the expected `409`: the test moves the business date forward one day to prove a gauge is blocked the next day, but the 12-hour session (expiry stored on the business clock) had therefore expired too. This was the session logic behaving correctly. Fixed the test by signing in again after changing the business date, and documented the "moving the business date expires existing logins" behaviour in ASSUMPTIONS 15b.
+
+6. **Seed CLI message logic (caught while writing, before running).**
+   In `seed.main()` I first wrote `users_added = ensure_users(db)` after `seed_if_empty(db)`, but on a fresh database `seed()` had already created the users, so `users_added` would be `False` and the "default login accounts" message would not print after a first-time seed. Restructured with an explicit `seeded` flag so the message prints when the database was seeded or when accounts were added to an existing database.
+
+7. **Netlify assumption checked before acting.** The user asked whether to host on Netlify. Rather than wiring up a `netlify.toml`, I checked the architecture against Netlify's model (static + serverless, no persistent process/disk) and the brief's "LAN-only" requirement and advised against it; recorded as ADR-11.

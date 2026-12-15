@@ -33,9 +33,19 @@ def _fresh_db():
 
 @pytest.fixture()
 def client():
+    """Signed-in TestClient (Supervisor). The bearer token is set as a default header."""
     _fresh_db()
     with TestClient(app) as c:
+        login = c.post("/api/auth/login", json={"username": "supervisor", "password": "super@123"})
+        assert login.status_code == 200, login.text
+        c.headers.update({"Authorization": f"Bearer {login.json()['token']}"})
         yield c
+
+
+@pytest.fixture()
+def anon_client():
+    """Unauthenticated TestClient for auth tests."""
+    yield TestClient(app)
 
 
 @pytest.fixture()

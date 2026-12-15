@@ -4,7 +4,7 @@ import { Alert, Card, EmptyRow, Field, Modal, Pill, btnPrimary, btnSecondary, bt
 
 const emptyAdd = { tool_id: '', description: '', stock: '', min_stock: '' }
 
-export default function Tools() {
+export default function Tools({ canManage = false }) {
   const [items, setItems] = useState([])
   const [search, setSearch] = useState('')
   const [error, setError] = useState('')
@@ -110,7 +110,7 @@ export default function Tools() {
       <Card
         title="Cutting tool stock"
         subtitle="Consumables tracked by quantity · Good returns increase stock; Worn/Scrapped and Consumed do not"
-        right={<button type="button" className={btnPrimary} onClick={openAdd}>+ Add cutting tool</button>}
+        right={canManage ? <button type="button" className={btnPrimary} onClick={openAdd}>+ Add cutting tool</button> : <span className="text-xs text-slate-500">Supervisor role required to add or correct tools</span>}
         bodyClassName="p-0"
       >
         <div className="border-b border-slate-200 p-3">
@@ -160,7 +160,11 @@ export default function Tools() {
                     )}
                   </td>
                   <td className="px-3 py-3 text-right">
-                    <button type="button" className={btnSmall} onClick={() => openEdit(t)}>Edit / correct</button>
+                    {canManage ? (
+                      <button type="button" className={btnSmall} onClick={() => openEdit(t)}>Edit / correct</button>
+                    ) : (
+                      <span className="text-xs text-slate-400">View only</span>
+                    )}
                   </td>
                 </tr>
               ))}

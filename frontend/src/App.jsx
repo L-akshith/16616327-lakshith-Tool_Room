@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { api, ACTOR } from './api'
+import { api, clearAuth, getStoredUser, getToken, setStoredUser } from './api'
 import Dashboard from './pages/Dashboard'
 import Workbench from './pages/Workbench'
 import Gauges from './pages/Gauges'
@@ -7,6 +7,8 @@ import Tools from './pages/Tools'
 import Reservations from './pages/Reservations'
 import Audit from './pages/Audit'
 import Team from './pages/Team'
+import Login from './pages/Login'
+import { Pill } from './components/ui'
 
 const NAV = [
   { key: 'dashboard', label: 'Dashboard', icon: 'M3 3h7v7H3zM14 3h7v7h-7zM14 14h7v7h-7zM3 14h7v7H3z' },
@@ -36,27 +38,103 @@ function Icon({ d }) {
   )
 }
 
+function Brand({ compact = false }) {
+  return (
+    <div className={`flex items-center gap-3 ${compact ? '' : 'px-4 py-4 lg:px-5 lg:py-5'}`}>
+      <div className="flex h-9 w-9 items-center justify-center rounded-md bg-sky-600 text-sm font-bold text-white">TR</div>
+      <div className="leading-tight">
+        <div className="text-sm font-bold tracking-wide text-white">TOOL ROOM</div>
+        <div className="text-[11px] uppercase tracking-widest text-slate-400">Gauge &amp; Tool Manager</div>
+      </div>
+    </div>
+  )
+}
+
 export default function App() {
+  const [user, setUser] = useState(() => (getToken() ? getStoredUser() : null))
+  const [checking, setChecking] = useState(() => !!getToken())
   const [page, setPage] = useState('dashboard')
   const [meta, setMeta] = useState(null)
 
+  // Return to the login screen whenever any API call reports 401.
   useEffect(() => {
-    api('/meta').then(setMeta).catch(() => {})
+    const onUnauthorized = () => {
+      setUser(null)
+      setMeta(null)
+    }
+    window.addEventListener('toolroom:unauthorized', onUnauthorized)
+    return () => window.removeEventListener('toolroom:unauthorized', onUnauthorized)
   }, [])
 
+  // Validate a stored token against the server on page load.
+  useEffect(() => {
+    if (!getToken()) {
+      setChecking(false)
+      return
+    }
+    let cancelled = false
+    api('/auth/me')
+      .then((res) => {
+        if (!cancelled) {
+          setUser(res.user)
+          setStoredUser(res.user)
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setUser(null)
+      })
+      .finally(() => {
+        if (!cancelled) setChecking(false)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [])
+
+  useEffect(() => {
+    if (!user) return
+    api('/meta').then(setMeta).catch(() => {})
+  }, [user])
+
+  const handleLogin = (loggedInUser) => {
+    setUser(loggedInUser)
+    setPage('dashboard')
+  }
+
+  const handleLogout = async () => {
+    try {
+      await api('/auth/logout', { method: 'POST' })
+    } catch {
+      /* session may already be gone; clear locally regardless */
+    }
+    clearAuth()
+    setUser(null)
+    setMeta(null)
+  }
+
+  if (checking) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-navy-900">
+        <div className="text-center">
+          <div className="mx-auto flex h-11 w-11 items-center justify-center rounded-md bg-sky-600 text-base font-bold text-white">TR</div>
+          <p className="mt-3 text-sm text-slate-300">Checking your session…</p>
+        </div>
+      </div>
+    )
+  }
+
+  if (!user) return <Login onLogin={handleLogin} />
+
   const heading = TITLES[page] || TITLES.dashboard
+  const canManage = !!user.can_manage
 
   return (
     <div className="min-h-screen lg:flex">
-      <aside className="flex flex-col bg-[#0f1b2d] text-slate-300 lg:fixed lg:inset-y-0 lg:left-0 lg:w-60">
-        <div className="flex items-center gap-3 px-4 py-4 lg:px-5 lg:py-5">
-          <div className="flex h-9 w-9 items-center justify-center rounded-md bg-sky-500 font-bold text-white">TR</div>
-          <div className="leading-tight">
-            <div className="text-sm font-bold tracking-wide text-white">TOOL ROOM</div>
-            <div className="text-[11px] uppercase tracking-widest text-slate-400">Gauge &amp; Tool Manager</div>
-          </div>
+      <aside className="flex flex-col bg-navy-900 text-slate-300 lg:fixed lg:inset-y-0 lg:left-0 lg:w-60">
+        <div className="border-b border-white/10">
+          <Brand />
         </div>
-        <nav className="flex gap-1 overflow-x-auto px-2 pb-3 lg:flex-col lg:overflow-visible lg:px-3">
+        <nav className="flex gap-1 overflow-x-auto px-2 py-3 lg:flex-col lg:overflow-visible lg:px-3">
           {NAV.map((item) => {
             const active = page === item.key
             return (
@@ -65,7 +143,7 @@ export default function App() {
                 type="button"
                 onClick={() => setPage(item.key)}
                 className={`flex shrink-0 items-center gap-2.5 rounded-md px-3 py-2 text-left text-sm font-medium transition-colors lg:w-full ${
-                  active ? 'bg-sky-500/15 text-white ring-1 ring-inset ring-sky-400/40' : 'text-slate-300 hover:bg-white/5 hover:text-white'
+                  active ? 'bg-sky-600/25 text-white ring-1 ring-inset ring-sky-400/40' : 'text-slate-300 hover:bg-white/5 hover:text-white'
                 }`}
               >
                 <Icon d={item.icon} />
@@ -75,8 +153,12 @@ export default function App() {
           })}
         </nav>
         <div className="mt-auto hidden border-t border-white/10 px-5 py-4 text-[11px] leading-relaxed text-slate-400 lg:block">
-          <div>LAN mode · No external access</div>
-          <div>Times shown in IST (UTC+05:30)</div>
+          <div className="flex items-center justify-between">
+            <span>Signed in as</span>
+            <Pill tone={canManage ? 'sky' : 'slate'}>{canManage ? 'Supervisor' : 'Clerk'}</Pill>
+          </div>
+          <div className="mt-1 text-xs font-semibold text-slate-200">{user.name}</div>
+          <div className="mt-2">LAN mode · IST (UTC+05:30)</div>
         </div>
       </aside>
 
@@ -90,13 +172,22 @@ export default function App() {
             <div className="flex flex-wrap items-center gap-2 text-xs">
               {meta && (
                 <span className="inline-flex items-center gap-1.5 rounded-full bg-amber-50 px-2.5 py-1 font-semibold text-amber-800 ring-1 ring-inset ring-amber-600/20">
-                  Business date: {meta.business_date} IST
-                  {meta.business_date_mode === 'reference' ? ' (reference date)' : ''}
+                  Business date: {meta.business_date} IST{meta.business_date_mode === 'reference' ? ' (reference)' : ''}
                 </span>
               )}
               <span className="inline-flex items-center gap-1.5 rounded-full bg-slate-100 px-2.5 py-1 font-semibold text-slate-700 ring-1 ring-inset ring-slate-500/20">
-                User: {ACTOR}
+                {user.name}
+                <span className="rounded bg-sky-600/10 px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wide text-sky-700">
+                  {canManage ? 'Supervisor' : 'Clerk'}
+                </span>
               </span>
+              <button
+                type="button"
+                onClick={handleLogout}
+                className="inline-flex items-center rounded-md border border-slate-300 bg-white px-2.5 py-1 font-semibold text-slate-700 shadow-sm hover:bg-slate-50"
+              >
+                Sign out
+              </button>
             </div>
           </div>
         </header>
@@ -104,10 +195,10 @@ export default function App() {
         <main className="mx-auto max-w-[1500px] p-4 sm:p-6">
           {page === 'dashboard' && <Dashboard onNavigate={setPage} />}
           {page === 'workbench' && <Workbench />}
-          {page === 'gauges' && <Gauges />}
-          {page === 'tools' && <Tools />}
-          {page === 'reservations' && <Reservations />}
-          {page === 'audit' && <Audit />}
+          {page === 'gauges' && <Gauges canManage={canManage} />}
+          {page === 'tools' && <Tools canManage={canManage} />}
+          {page === 'reservations' && <Reservations canManage={canManage} />}
+          {page === 'audit' && <Audit canManage={canManage} />}
           {page === 'team' && <Team />}
         </main>
       </div>

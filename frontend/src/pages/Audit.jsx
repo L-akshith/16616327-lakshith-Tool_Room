@@ -14,7 +14,7 @@ function actionTone(action) {
 
 const EMPTY_FILTERS = { action: '', operator: '', user: '', q: '', date_from: '', date_to: '' }
 
-export default function Audit() {
+export default function Audit({ canManage = false }) {
   const [tab, setTab] = useState('audit')
   const [filters, setFilters] = useState(EMPTY_FILTERS)
   const [audit, setAudit] = useState({ items: [], count: 0, actions: [] })
@@ -221,7 +221,11 @@ export default function Audit() {
                   </td>
                   <td className="px-3 py-2.5 text-right">
                     {t.undoable ? (
-                      <button type="button" className={btnSmall} onClick={() => openUndo(t)}>Undo…</button>
+                      canManage ? (
+                        <button type="button" className={btnSmall} onClick={() => openUndo(t)}>Undo…</button>
+                      ) : (
+                        <span className="text-[11px] text-slate-400">Supervisor only</span>
+                      )
                     ) : (
                       <span className="text-[11px] text-slate-400">{t.txn_type === 'UNDO' ? 'compensating entry' : '—'}</span>
                     )}

@@ -9,7 +9,7 @@ const TABS = [
   ['ALL', 'All'],
 ]
 
-export default function Reservations() {
+export default function Reservations({ canManage = false }) {
   const [tab, setTab] = useState('ACTIVE')
   const [items, setItems] = useState([])
   const [gauges, setGauges] = useState([])
@@ -211,9 +211,11 @@ export default function Reservations() {
                     <div className="mt-0.5 text-[11px] text-slate-400">Created {fmtDateTime(r.created_at)}</div>
                   </td>
                   <td className="px-3 py-3 text-right">
-                    {r.status === 'ACTIVE' && (
+                    {r.status === 'ACTIVE' && (canManage ? (
                       <button type="button" className={btnSmall} onClick={() => openCancel(r)}>Cancel</button>
-                    )}
+                    ) : (
+                      <span className="text-[11px] text-slate-400">Supervisor only</span>
+                    ))}
                   </td>
                 </tr>
               ))}

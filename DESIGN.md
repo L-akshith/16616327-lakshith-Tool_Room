@@ -2,7 +2,7 @@
 
 ## 1. Overview
 
-A LAN-only web application for a manufacturing tool room. It tracks **serialized gauges** (issued/returned one at a time, calibration-controlled) and **cutting tools** (consumables tracked by quantity), tied to **employees**, **production jobs**, **reservations**, and an append-only **audit trail**.
+A LAN-only web application for a manufacturing tool room. It tracks **serialized gauges** (issued/returned one at a time, calibration-controlled) and **cutting tools** (consumables tracked by quantity), tied to **employees**, **production jobs**, **reservations**, and an append-only **audit trail**. Access is protected by **per-user login with two roles** (Tool Room Clerk, Supervisor); the audit trail's `user` is taken from the signed-in session.
 
 Stack: **FastAPI + SQLAlchemy + SQLite** (backend), **React + Vite + Tailwind CSS** (frontend).
 All business rules are enforced on the server inside a single database transaction; the frontend is a thin, fast client.
@@ -22,21 +22,23 @@ All business rules are enforced on the server inside a single database transacti
 ```
 
 **Backend (`backend/app/`)**
-- `main.py` — FastAPI app, lifespan (create tables + seed if empty), CORS, routers, validation-error handler, optional static hosting of `frontend/dist`.
+- `main.py` — FastAPI app, lifespan (create tables + seed if empty + ensure default logins), CORS, public `/api` and `/api/health`, routers, validation-error handler, optional static hosting of `frontend/dist`.
 - `database.py` — engine/session, SQLite pragmas (WAL, foreign keys, busy timeout), `BEGIN IMMEDIATE` on every transaction.
 - `models.py` — ORM tables, status constants, partial unique index for active reservations.
 - `schemas.py` — Pydantic request models (validation + defaults).
 - `services.py` — every business rule: issue, return, undo, reservation, corrections, read models, dashboard.
+- `auth.py` — password hashing (PBKDF2-HMAC-SHA256), login/logout, bearer-token sessions, `get_current_user` and `require_supervisor` dependencies.
 - `clock.py` — IST business clock.
-- `routers/inventory.py`, `operations.py`, `audit.py` — HTTP endpoints grouped by domain.
-- `seed.py` — idempotent seed with the assessment sample data (`python -m app.seed [--reset]`).
-- `tests/` — 24 pytest end-to-end tests against a temporary SQLite database.
+- `routers/auth.py`, `inventory.py`, `operations.py`, `audit.py` — HTTP endpoints grouped by domain.
+- `seed.py` — idempotent seed with the assessment sample data and default login accounts (`python -m app.seed [--reset]`).
+- `tests/` — 31 pytest end-to-end tests against a temporary SQLite database (`test_app.py` business rules + `test_auth.py` authentication/roles).
 
 **Frontend (`frontend/src/`)**
-- `App.jsx` — layout (dark navy sidebar → top bar on small screens), page switch, business-date badge.
-- `api.js` — fetch wrapper; adds the `actor` ("Tool Room Clerk") to every mutating call.
+- `App.jsx` — auth gate and session check, login/logout, layout (deep navy sidebar → top bar on small screens), page switch, business-date badge, role-aware navigation.
+- `api.js` — fetch wrapper; attaches `Authorization: Bearer <token>`, clears the session and emits `toolroom:unauthorized` on 401.
 - `components/ui.jsx` — pill, calibration badge, alert, card, modal, field, buttons, IST date formatting.
-- `pages/` — `Dashboard`, `Workbench` (Issue / Return), `Gauges`, `Tools`, `Reservations`, `Audit`, `Team`.
+- `pages/` — `Login`, `Dashboard`, `Workbench` (Issue / Return), `Gauges`, `Tools`, `Reservations`, `Audit`, `Team`.
+- `index.css` — Tailwind v4 theme overrides defining the corporate palette (navy scale, steel-blue `sky` scale, cool-grey workspace).
 
 **Deployment**
 - Production/LAN: `npm run build` in `frontend/`, then start uvicorn on `0.0.0.0:8000`. FastAPI serves the built SPA at `http://<host-ip>:8000` (one port, one URL).
@@ -52,7 +54,9 @@ All business rules are enforced on the server inside a single database transacti
 | `cutting_tools` | id, tool_id (unique), description, stock, min_stock | `stock` = on-hand available quantity. Low stock when `stock <= min_stock`. |
 | `reservations` | id, gauge_id, employee_id, job_id, reserved_for_date, status, created_at, notes | Status: `ACTIVE, FULFILLED, CANCELLED`. Partial unique index `uq_active_reservation_per_gauge` guarantees at most one ACTIVE reservation per gauge. |
 | `transactions` | id, txn_type, item_type, gauge_id, tool_id, employee_id, job_id, qty, good_qty, worn_qty, consumed_qty, status, reverses_id, reservation_id, created_at, actor, notes | Append-only movement ledger. `txn_type`: `ISSUE, RETURN, UNDO`. `status`: `ACTIVE, UNDONE`. |
-| `audit_logs` | id, timestamp, user, operator, item, action, reason, details, related_txn_id | Append-only. Written for every issue, return, reservation, cancellation, undo and correction. |
+| `audit_logs` | id, timestamp, user, operator, item, action, reason, details, related_txn_id | Append-only. Written for every issue, return, reservation, cancellation, undo and correction. `user` = signed-in staff account name. |
+| `users` | id, username (unique), name, role (`CLERK` / `SUPERVISOR`), password_hash, password_salt, active, created_at | Application login accounts (tool-room staff). Separate from shop-floor operators in `employees`. Seed: `clerk` (Priya Nair), `supervisor` (Vikram Rao). |
+| `user_sessions` | id, token_hash (unique, SHA-256 of bearer token), user_id, created_at, expires_at | Opaque bearer-token sessions, 12 hours on the business clock; deleted on logout/expiry. |
 
 **No hard deletes.** There are no DELETE endpoints. Corrections update the master record and write an audit row with the before → after values and a mandatory reason; undo writes a new compensating `UNDO` transaction, marks the original `UNDONE`, and writes an audit row. Reservation lifecycle lives in `reservations` + `audit_logs`.
 
@@ -93,20 +97,38 @@ Every undo writes an audit row (`UNDO_ISSUE_GAUGE`, `UNDO_RETURN_GAUGE`, `UNDO_I
 - `PATCH /api/cutting-tools/{id}` — description, min stock, physical stock correction (requires reason). Audit `CORRECTION_TOOL`.
 - `POST /api/gauges`, `POST /api/cutting-tools` — add new records (audited `CREATE_*`).
 
+### 4.7 Authentication & roles
+- `POST /api/auth/login` verifies username + password (PBKDF2-HMAC-SHA256, 200,000 iterations, per-user random salt, constant-time compare; identical error for unknown user and wrong password) and returns an opaque random token. Only the token's SHA-256 hash is stored in `user_sessions`, with a 12-hour expiry on the business clock.
+- The client sends `Authorization: Bearer <token>`. `get_current_user` resolves the session (rejecting missing, unknown, revoked or expired tokens with 401) and loads the active `User`. On 401 the frontend clears its stored token and returns to the login page.
+- Every business router (inventory, operations, audit) requires a signed-in user; only `/api/health`, `/api`, `/api/auth/login` are public. `GET /api/auth/me` returns the current user; `POST /api/auth/logout` deletes the session row (token revoked server-side).
+- **Role matrix**
+
+| Action | Clerk | Supervisor |
+|---|---|---|
+| View all pages, reports, audit, ledger | ✔ | ✔ |
+| Issue gauges/tools, return items, create reservations | ✔ | ✔ |
+| Undo transactions (compensating entry) | ✘ 403 | ✔ |
+| Gauge/tool corrections, add gauges/tools | ✘ 403 | ✔ |
+| Cancel reservations | ✘ 403 | ✔ |
+
+- Routers overwrite `payload.actor` with the authenticated user's name before calling services, so the audit `user` and ledger `actor` can never be spoofed by the request body. The UI additionally hides supervisor-only buttons for clerks (defence in depth; the server is authoritative).
+
 ## 5. Security & Concurrency Decisions
 
-- **LAN-only, no login** (scope): a fixed signed-in user "Tool Room Clerk" is sent as `actor` on mutating requests and stored as audit `user`. Not a real authN/authZ model (see DECISIONS).
-- **Server-side validation always**: operator status, reservation ownership, calibration expiry, stock, outstanding quantities and reverse-ability of undo are re-validated at commit time; frontend checks are only for UX.
+- **Authentication**: per-user login with roles as described in 4.7. Traffic is plain HTTP on a trusted LAN; no TLS, no rate limiting/lockout and no user-management UI are included (see DECISIONS). Sessions live in `localStorage` on the client and as hashed tokens in SQLite.
+- **Server-side validation always**: authentication/role, operator status, reservation ownership, calibration expiry, stock, outstanding quantities and reverse-ability of undo are re-validated at commit time; frontend checks are only for UX.
 - **SQLite write serialization**: WAL journal, `busy_timeout=30000`, and `BEGIN IMMEDIATE` on every transaction (SQLAlchemy `begin` event) so writers queue instead of racing. Read-then-write logic therefore executes against committed state.
 - **Conditional updates (compare-and-set)** as a second layer for gauge status, reservation creation, stock decrement, stock restore. After each conditional update the ORM identity-map object is refreshed (`db.refresh`) so the response reflects the committed state.
 - **Database constraint**: partial unique index allows only one `ACTIVE` reservation per gauge.
 - **Append-only audit & ledger**: no update/delete endpoints for `audit_logs` or `transactions`; only status flip to `UNDONE` plus new compensating rows.
-- **Secrets**: none stored in the repo; optional configuration via environment variables. `.env`, databases, virtualenvs and `node_modules` are git-ignored.
+- **Secrets**: passwords are never stored in plain text (hashed + salted in `users`; raw session tokens never stored, only SHA-256 hashes). Seeded demo passwords are documented in README and can be overridden via `TOOLROOM_SEED_*_PASSWORD` before first seeding. `.env`, databases, virtualenvs and `node_modules` are git-ignored.
 - **Time**: all timestamps and comparisons use **IST (Asia/Kolkata)**. The business date defaults to the assessment reference date `2026-11-10` so seeded data behaves as specified; set `TOOLROOM_BUSINESS_DATE=today` (or a `YYYY-MM-DD` date) to use another date. New audit timestamps use live IST time-of-day on the business date and are serialized with `+05:30`.
 
 ## 6. UI Design
 
-Dark navy sidebar (`#0f1b2d`) with brand and navigation; light slate workspace; white bordered cards; compact pills for status and calibration; tables with horizontal scroll on narrow screens; no decorative animations.
+Corporate industrial palette (Tailwind v4 `@theme` overrides in `index.css`): deep steel navy sidebar `#0B2545` / headers `#13315C`, cool-grey workspace `#F2F4F7`, white cards with slate borders, muted steel-blue primary actions (`#1D6FA5`), conventional status colours (emerald ok, amber warning, rose danger, violet reserved, sky issued). System-ui typography, compact pills for status/calibration, tables with horizontal scroll on narrow screens, no decorative animations.
+- **Login**: centred card on navy background with username/password, inline error alert, click-to-fill demo accounts (clerk / supervisor) and a short note on roles and session lifetime. The app header shows the signed-in name, role pill and a Sign out button.
+- **Role-aware UI**: clerks see "View only" / "Supervisor only" instead of add, edit, undo and cancel buttons; supervisors see all controls.
 - **Dashboard**: 8 stat cards (total, available, issued, reserved, calibration due soon, expired, cutting tool stock, low-stock alerts), investigation flags, calibration attention table, low-stock alerts, currently issued gauges/tools, upcoming reservations. Auto-refreshes every 30 s.
 - **Issue / Return workbench**: mode toggle; operator badge/name field with live resolution and active/inactive badge; active job dropdown; quantity for tools; one always-focused barcode input (Enter submits) — in Issue mode a scan issues immediately; in Return mode scans build a multi-item return queue with condition/classification editors and a single Confirm Return; side panel lists the operator's held items with one-click Add in Return mode, or available gauges / low-stock tools in Issue mode; clear green/red alerts.
 - **Gauges**: searchable + status-filterable register, calibration badges & flags, add gauge modal, edit/correct modal with mandatory reason.

@@ -4,6 +4,7 @@ Run directly:
     python -m app.seed            # create tables + seed if empty
     python -m app.seed --reset    # drop everything and re-seed (destructive!)
 """
+import os
 import sys
 from datetime import date, datetime
 
@@ -19,6 +20,8 @@ from .models import (
     ITEM_GAUGE,
     ITEM_TOOL,
     RES_ACTIVE,
+    ROLE_CLERK,
+    ROLE_SUPERVISOR,
     TXN_ACTIVE,
     TXN_ISSUE,
     AuditLog,
@@ -28,9 +31,44 @@ from .models import (
     Job,
     Reservation,
     Transaction,
+    User,
 )
 
 SEED_ACTOR = "System (seed)"
+
+# Default application logins (seeded once if missing). Override the initial
+# passwords with the environment variables before first start for real use.
+DEFAULT_USERS = [
+    ("clerk", "Priya Nair", ROLE_CLERK, "TOOLROOM_SEED_CLERK_PASSWORD", "clerk@123"),
+    ("supervisor", "Vikram Rao", ROLE_SUPERVISOR, "TOOLROOM_SEED_SUPERVISOR_PASSWORD", "super@123"),
+]
+
+
+def ensure_users(db: Session) -> bool:
+    """Create the default login accounts if they do not exist yet. Returns True if any were added."""
+    from .auth import hash_password
+
+    created = False
+    for username, name, role, env_key, default_password in DEFAULT_USERS:
+        if db.scalar(select(User).where(User.username == username)) is not None:
+            continue
+        password = os.getenv(env_key, default_password)
+        pw_hash, salt = hash_password(password)
+        db.add(
+            User(
+                username=username,
+                name=name,
+                role=role,
+                password_hash=pw_hash,
+                password_salt=salt,
+                active=True,
+                created_at=clock.ist_dt(date(2026, 11, 10), 8, 0),
+            )
+        )
+        created = True
+    if created:
+        db.commit()
+    return created
 
 
 def seed_if_empty(db: Session) -> bool:
@@ -175,6 +213,7 @@ def seed(db: Session) -> None:
     )
 
     db.commit()
+    ensure_users(db)
 
 
 def main() -> None:
@@ -186,13 +225,20 @@ def main() -> None:
         print("Dropped all tables.")
     Base.metadata.create_all(bind=engine)
     with SessionLocal() as db:
+        seeded = False
         if reset:
             seed(db)
+            seeded = True
             print("Database reset and seeded with sample data.")
         elif seed_if_empty(db):
+            seeded = True
             print("Database seeded with sample data.")
         else:
-            print("Database already contains data — nothing seeded.")
+            print("Database already contains data — sample data not reseeded.")
+        users_added = ensure_users(db)
+        if seeded or users_added:
+            print("Default login accounts available: clerk (Tool Room Clerk), supervisor (Supervisor).")
+            print("Override initial passwords with TOOLROOM_SEED_CLERK_PASSWORD / TOOLROOM_SEED_SUPERVISOR_PASSWORD before first seeding.")
 
 
 if __name__ == "__main__":

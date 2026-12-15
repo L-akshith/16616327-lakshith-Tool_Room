@@ -6,6 +6,11 @@ from pydantic import BaseModel, Field
 DEFAULT_ACTOR = "Tool Room Clerk"
 
 
+class LoginRequest(BaseModel):
+    username: str = Field(min_length=1, max_length=40)
+    password: str = Field(min_length=1, max_length=200)
+
+
 class IssueRequest(BaseModel):
     code: str = Field(min_length=1, max_length=40)
     employee: str = Field(min_length=1, max_length=80, description="Operator badge or name")

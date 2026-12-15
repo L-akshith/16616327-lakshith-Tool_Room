@@ -1,5 +1,34 @@
 @import "tailwindcss";
 
+/*
+ * Corporate industrial palette (restrained, enterprise-style):
+ *  - Navy / steel blue sidebar & headers  (#0B2545, #13315C)
+ *  - Cool grey workspace                  (#F2F4F7, slate-100 override)
+ *  - Muted steel-blue primary actions     (sky-* scale overridden to #1D6FA5 family)
+ *  - Conventional status colours          (emerald = ok, amber = warning, rose = danger)
+ * Tailwind v4 lets us override the built-in sky scale in @theme so every
+ * `bg-sky-600`, `text-sky-700`, `ring-sky-600/20`, ... picks up the new brand tone.
+ */
+@theme {
+  --color-navy-950: #071a31;
+  --color-navy-900: #0b2545;
+  --color-navy-800: #13315c;
+  --color-navy-700: #1b4079;
+
+  --color-sky-50: #eef5fa;
+  --color-sky-100: #d9e8f3;
+  --color-sky-200: #b7d3e8;
+  --color-sky-300: #8ab7d8;
+  --color-sky-400: #4f94c4;
+  --color-sky-500: #2a7ab0;
+  --color-sky-600: #1d6fa5;
+  --color-sky-700: #175a87;
+  --color-sky-800: #134a6e;
+  --color-sky-900: #0f3c59;
+
+  --color-slate-100: #f2f4f7;
+}
+
 @layer base {
   html {
     font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
