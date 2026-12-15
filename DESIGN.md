@@ -2,18 +2,18 @@
 
 ## 1. Overview
 
-A LAN-only web application for a manufacturing tool room. It tracks **serialized gauges** (issued/returned one at a time, calibration-controlled) and **cutting tools** (consumables tracked by quantity), tied to **employees**, **production jobs**, **reservations**, and a tamper-evident **audit trail**.
+A LAN-only web application for a manufacturing tool room. It tracks **serialized gauges** (issued/returned one at a time, calibration-controlled) and **cutting tools** (consumables tracked by quantity), tied to **employees**, **production jobs**, **reservations**, and an append-only **audit trail**.
 
 Stack: **FastAPI + SQLAlchemy + SQLite** (backend), **React + Vite + Tailwind CSS** (frontend).
-All business rules are enforced on the server; the frontend is a thin, fast client.
+All business rules are enforced on the server inside a single database transaction; the frontend is a thin, fast client.
 
 ## 2. Architecture
 
 ```
 ┌────────────────────────────┐        HTTP/JSON        ┌───────────────────────────────┐
 │ React + Vite (Tailwind)    │  ───────────────────▶   │ FastAPI (uvicorn, 0.0.0.0)     │
-│ Dashboard · Issue/Return   │  ◀───────────────────   │  api/ routers                 │
-│ Gauges · Tools · Audit     │                         │  services/ business rules     │
+│ Dashboard · Issue/Return   │  ◀───────────────────   │  routers/  (thin HTTP layer)  │
+│ Gauges · Tools · Audit     │                         │  services.py (business rules) │
 └────────────────────────────┘                         │  models.py (SQLAlchemy ORM)   │
                                                         └──────────────┬────────────────┘
                                                                        │ SQLite (WAL, FK on)
@@ -21,66 +21,96 @@ All business rules are enforced on the server; the frontend is a thin, fast clie
                                                              toolroom.db
 ```
 
-- **Backend layout**: `backend/app/`
-  - `main.py` — FastAPI app, CORS, routers, optional static hosting of `frontend/dist`.
-  - `database.py` — engine/session, SQLite pragmas (WAL, foreign keys, busy timeout).
-  - `models.py` — ORM tables and enums.
-  - `schemas.py` — Pydantic request/response models.
-  - `services.py` — all business rules (issue, return, reserve, undo, corrections).
-  - `clock.py` — IST business clock (reference date support).
-  - `routers/` — thin HTTP layer grouped by domain.
-  - `seed.py` — idempotent seed with the assessment sample data.
-- **Frontend layout**: `frontend/src/` — `App.jsx` (sidebar + page switch), `api.js` (fetch wrapper), `pages/` (Dashboard, Workbench, Gauges, Tools, Reservations, Audit), small reusable UI components.
-- **Deployment**: LAN only. In production the built frontend is served by FastAPI on port 8000, so one URL (`http://<host-ip>:8000`) serves everything. During development Vite runs on port 5173 with `/api` proxied to 8000.
+**Backend (`backend/app/`)**
+- `main.py` — FastAPI app, lifespan (create tables + seed if empty), CORS, routers, validation-error handler, optional static hosting of `frontend/dist`.
+- `database.py` — engine/session, SQLite pragmas (WAL, foreign keys, busy timeout), `BEGIN IMMEDIATE` on every transaction.
+- `models.py` — ORM tables, status constants, partial unique index for active reservations.
+- `schemas.py` — Pydantic request models (validation + defaults).
+- `services.py` — every business rule: issue, return, undo, reservation, corrections, read models, dashboard.
+- `clock.py` — IST business clock.
+- `routers/inventory.py`, `operations.py`, `audit.py` — HTTP endpoints grouped by domain.
+- `seed.py` — idempotent seed with the assessment sample data (`python -m app.seed [--reset]`).
+- `tests/` — 24 pytest end-to-end tests against a temporary SQLite database.
+
+**Frontend (`frontend/src/`)**
+- `App.jsx` — layout (dark navy sidebar → top bar on small screens), page switch, business-date badge.
+- `api.js` — fetch wrapper; adds the `actor` ("Tool Room Clerk") to every mutating call.
+- `components/ui.jsx` — pill, calibration badge, alert, card, modal, field, buttons, IST date formatting.
+- `pages/` — `Dashboard`, `Workbench` (Issue / Return), `Gauges`, `Tools`, `Reservations`, `Audit`, `Team`.
+
+**Deployment**
+- Production/LAN: `npm run build` in `frontend/`, then start uvicorn on `0.0.0.0:8000`. FastAPI serves the built SPA at `http://<host-ip>:8000` (one port, one URL).
+- Development: Vite dev server on `0.0.0.0:5173` proxies `/api` to `127.0.0.1:8000`.
 
 ## 3. Data Model
 
 | Table | Key fields | Notes |
 |---|---|---|
-| `employees` | id, badge (unique), name, active, exit_date | Inactive employees are blocked from new issues/reservations. |
-| `jobs` | id, job_no (unique), machine, part_no, active | Production jobs selectable at issue time. |
-| `gauges` | id, gauge_id (unique), description, serial_number, calibration_expiry (date, nullable), status, calibration_sent_date | Status: `AVAILABLE, ISSUED, RESERVED, CALIBRATION, DAMAGED`. |
-| `cutting_tools` | id, tool_id (unique), description, stock, min_stock | `stock` is the on-hand available quantity. |
-| `reservations` | id, gauge_id (FK), employee_id, job_id, reserved_for_date, status, created_at, notes | Status: `ACTIVE, FULFILLED, CANCELLED`. At most one `ACTIVE` reservation per gauge (enforced by partial unique index). |
-| `transactions` | id, txn_type (`ISSUE, RETURN, UNDO`), item_type (`GAUGE, TOOL`), gauge_id, tool_id, employee_id, job_id, qty, good_qty, worn_qty, consumed_qty, status (`ACTIVE, UNDONE`), reverses_id (self FK), created_at, actor, notes | Append-only ledger of physical movements. |
-| `audit_logs` | id, timestamp, user, operator, item, action, reason, details, related_txn_id | Append-only. Every issue, return, reservation, undo and correction writes one row. |
+| `employees` | id, badge (unique), name, active, exit_date | Inactive employees are blocked from new issues and reservations; returns are still allowed. |
+| `jobs` | id, job_no (unique), machine, part_no, active | Required for issues; optional context for returns. |
+| `gauges` | id, gauge_id (unique), description, serial_number, calibration_expiry (nullable), status, calibration_sent_date, created_at | Status: `AVAILABLE, ISSUED, RESERVED, CALIBRATION, DAMAGED`. |
+| `cutting_tools` | id, tool_id (unique), description, stock, min_stock | `stock` = on-hand available quantity. Low stock when `stock <= min_stock`. |
+| `reservations` | id, gauge_id, employee_id, job_id, reserved_for_date, status, created_at, notes | Status: `ACTIVE, FULFILLED, CANCELLED`. Partial unique index `uq_active_reservation_per_gauge` guarantees at most one ACTIVE reservation per gauge. |
+| `transactions` | id, txn_type, item_type, gauge_id, tool_id, employee_id, job_id, qty, good_qty, worn_qty, consumed_qty, status, reverses_id, reservation_id, created_at, actor, notes | Append-only movement ledger. `txn_type`: `ISSUE, RETURN, UNDO`. `status`: `ACTIVE, UNDONE`. |
+| `audit_logs` | id, timestamp, user, operator, item, action, reason, details, related_txn_id | Append-only. Written for every issue, return, reservation, cancellation, undo and correction. |
 
-**No hard deletes.** Historical rows are never removed or rewritten. Corrections and undo are new rows (compensating transactions) that reference the original.
+**No hard deletes.** There are no DELETE endpoints. Corrections update the master record and write an audit row with the before → after values and a mandatory reason; undo writes a new compensating `UNDO` transaction, marks the original `UNDONE`, and writes an audit row. Reservation lifecycle lives in `reservations` + `audit_logs`.
 
 ## 4. Core Workflows
 
-### 4.1 Issuing
-1. Client sends item code (gauge/tool), operator badge or id, job number, quantity.
-2. Server resolves operator → must be **active**; job must exist.
-3. **Gauge**: must be `AVAILABLE`, or `RESERVED` for this same operator (then the reservation is fulfilled). Calibration expiry must be `>= today` in IST (valid through the whole stated date). Expired gauges are rejected. The status change is a **conditional UPDATE** (`WHERE status IN ('AVAILABLE','RESERVED')`); zero rows updated ⇒ 409 conflict (double-issue prevented).
-4. **Tool**: conditional stock decrement (`WHERE stock >= qty`); zero rows ⇒ 409 insufficient stock.
-5. A `transactions` row and an `audit_logs` row are written in the same DB transaction.
+### 4.1 Issuing (`POST /api/issue`)
+1. Resolve operator (badge or name) → must be **active** (else 409 with exit date). Resolve job → must exist and be active.
+2. Resolve item code: `G-xxx` → gauge, `T-xxx` → cutting tool.
+3. **Gauge**: state must be `AVAILABLE`, or `RESERVED` **for this same operator** (then the reservation is marked `FULFILLED` and linked to the transaction). Any other state is 409. Calibration expiry must be non-null and `>= today_ist` (valid through the entire stated date) — expired gauges are always rejected. The status change is a conditional `UPDATE gauges SET status='ISSUED' WHERE id=? AND status IN ('AVAILABLE','RESERVED')`; zero rows ⇒ 409 (duplicate issue prevented).
+4. **Tool**: conditional `UPDATE cutting_tools SET stock = stock - qty WHERE id=? AND stock >= qty`; zero rows ⇒ 409 insufficient stock.
+5. In the same DB transaction: insert `transactions` row and `audit_logs` row, commit.
 
-### 4.2 Returning
-- Gauge return: item must be `ISSUED` → becomes `AVAILABLE` (or `DAMAGED`/`CALIBRATION` if chosen).
-- Tool return: split quantity into **good + worn/scrapped + consumed**; only good quantity returns to stock. Total returned may not exceed the operator's outstanding quantity for that tool.
-- **Multi-item return**: the client builds a return queue and submits `items[]`; the server processes the whole batch in one transaction (all-or-nothing) and writes one ledger + audit row per item.
+### 4.2 Returning (`POST /api/returns`, batch)
+The client builds a return queue (scan multiple items, edit quantities/conditions) and submits `items[]`. The server processes every line in **one transaction** — all-or-nothing; any failure rolls back the whole batch.
+- **Gauge**: must be `ISSUED` → `AVAILABLE` (default), `DAMAGED`, or `CALIBRATION` (sets `calibration_sent_date` to today). One transaction + audit row (`RETURN_GAUGE`) per line.
+- **Tool**: each line is split into `good + worn + consumed` (total ≥ 1). Total may not exceed the operator's outstanding quantity for that tool (`SUM(ACTIVE issues) - SUM(ACTIVE returns)`). Only `good` units are added back to `stock`; worn/scrapped and consumed units are recorded but do not return to stock. One transaction + audit row (`RETURN_TOOL`) per line.
 
-### 4.3 Reservations
-Reserve an `AVAILABLE`, non-expired gauge for an active employee and a future job/date. Creation flips the gauge to `RESERVED` conditionally, preventing conflicting reservations. A reserved gauge cannot be issued to another operator. Cancel restores `AVAILABLE`. Fulfilment happens automatically at issue to the reserving operator.
+### 4.3 Reservations (`POST /api/reservations`, `POST /api/reservations/{id}/cancel`)
+Reserve an `AVAILABLE`, calibrated gauge for an active employee and a date ≥ today (job optional). The gauge flips conditionally `AVAILABLE → RESERVED` (and the partial unique index backs this up), so conflicting reservations fail with 409. Reserved gauges cannot be issued to anyone except the reserving operator; issuing to that operator fulfils the reservation. Cancel requires a reason, releases the gauge to `AVAILABLE`, and writes a `CANCEL_RESERVATION` audit row. Lists: upcoming/active, fulfilled, cancelled, all.
 
-### 4.4 Undo (compensating transactions)
-Undo never deletes or edits the original row. It creates a new `UNDO` transaction that reverses the stock/status effect, marks the original `UNDONE`, and appends audit rows (`UNDO_ISSUE`, `UNDO_RETURN`, `UNDO_RESERVATION`). Undo validates that the reversal is currently possible (e.g. gauge still issued, enough stock to reverse a good return, outstanding qty to reverse a tool issue).
+### 4.4 Undo via compensating transactions (`POST /api/transactions/{id}/undo`)
+Requires a reason. Original row is never deleted or edited in substance; it is flagged `UNDONE`, and a new `UNDO` row referencing `reverses_id` is inserted:
+- Undo gauge issue → gauge back to `AVAILABLE` (or `RESERVED` and reservation restored to `ACTIVE` if the issue fulfilled a reservation). Blocked if the gauge is no longer `ISSUED`.
+- Undo gauge return → gauge back to `ISSUED`. Blocked if the gauge is not currently on the shelf (Available/Damaged/Calibration).
+- Undo tool issue → `stock += qty`. Blocked if fewer than `qty` units are still outstanding for that operator (some already returned).
+- Undo tool return → `stock -= good_qty` (conditional on sufficient stock). Blocked otherwise.
+- Undo entries themselves cannot be undone; an entry can be undone only once.
+Every undo writes an audit row (`UNDO_ISSUE_GAUGE`, `UNDO_RETURN_GAUGE`, `UNDO_ISSUE_TOOL`, `UNDO_RETURN_TOOL`) with user, operator, item, reason and reference to both transaction IDs.
 
-### 4.5 Calibration & flags
-- Expired: `calibration_expiry < today (IST)`.
-- Due soon: `0 <= calibration_expiry - today <= 7 days`.
-- Anomaly flags (never auto-corrected): gauge issued while expired; gauge issued to an employee who is now inactive or whose issue date is after the exit date; issued items tied to inactive operators. These are shown on the dashboard and inventory for investigation.
+### 4.5 Calibration rules & flags
+- Expired: `calibration_expiry < today (IST)`. Valid through the whole expiry date; day after is expired.
+- Due soon: `0 <= calibration_expiry - today <= 7` days (due today counts as due soon, not expired).
+- `CALIBRATION` gauges have no usable expiry until a correction records the new date.
+- **Flags (never auto-corrected)**: `EXPIRED_WHILE_ISSUED`, `ISSUED_TO_INACTIVE`, `ISSUED_AFTER_EXIT`, `DUE_WHILE_ISSUED`, `EXPIRED_IN_STOCK`, `NO_CALIBRATION_DATE`, `TOOL_OUTSTANDING_INACTIVE`. Dashboard shows critical flags as investigation items and issued rows carry their flags.
+
+### 4.6 Corrections
+- `PATCH /api/gauges/{id}` — edit description, serial, calibration expiry/sent date, and status among `AVAILABLE / CALIBRATION / DAMAGED` (requires reason; available gauges must have an expiry date). Status of `ISSUED`/`RESERVED` gauges cannot be changed here (use return/cancel flows). Audit `CORRECTION_GAUGE` records changes.
+- `PATCH /api/cutting-tools/{id}` — description, min stock, physical stock correction (requires reason). Audit `CORRECTION_TOOL`.
+- `POST /api/gauges`, `POST /api/cutting-tools` — add new records (audited `CREATE_*`).
 
 ## 5. Security & Concurrency Decisions
 
-- **LAN-only, no login** (scope of assessment). Every mutating request carries an `actor` (default "Tool Room Clerk") recorded as the audit `user`. Not a substitute for real authentication — see ASSUMPTIONS/DECISIONS.
-- **Server-side validation always**: expiry, employee status, reservation ownership, stock and return limits are re-checked at commit time, never trusted from the UI.
-- **Double-issue prevention**: SQLite write transactions are serialized (`BEGIN IMMEDIATE`) and critical state changes use conditional `UPDATE ... WHERE <expected state>` with rowcount checks; a second concurrent request gets HTTP 409 and a clear message.
-- **Append-only audit**: no UPDATE/DELETE endpoints exist for `audit_logs` or `transactions` (undo only flips `status` to `UNDONE` and inserts a compensating row).
-- **Secrets**: no secrets in the repo; optional configuration via environment variables (`.env` ignored).
-- **Time**: all timestamps and date comparisons use **IST (Asia/Kolkata)**. The business date defaults to the assessment reference date `2026-11-10` (configurable via `TOOLROOM_BUSINESS_DATE`), so the seeded sample data behaves as specified.
+- **LAN-only, no login** (scope): a fixed signed-in user "Tool Room Clerk" is sent as `actor` on mutating requests and stored as audit `user`. Not a real authN/authZ model (see DECISIONS).
+- **Server-side validation always**: operator status, reservation ownership, calibration expiry, stock, outstanding quantities and reverse-ability of undo are re-validated at commit time; frontend checks are only for UX.
+- **SQLite write serialization**: WAL journal, `busy_timeout=30000`, and `BEGIN IMMEDIATE` on every transaction (SQLAlchemy `begin` event) so writers queue instead of racing. Read-then-write logic therefore executes against committed state.
+- **Conditional updates (compare-and-set)** as a second layer for gauge status, reservation creation, stock decrement, stock restore. After each conditional update the ORM identity-map object is refreshed (`db.refresh`) so the response reflects the committed state.
+- **Database constraint**: partial unique index allows only one `ACTIVE` reservation per gauge.
+- **Append-only audit & ledger**: no update/delete endpoints for `audit_logs` or `transactions`; only status flip to `UNDONE` plus new compensating rows.
+- **Secrets**: none stored in the repo; optional configuration via environment variables. `.env`, databases, virtualenvs and `node_modules` are git-ignored.
+- **Time**: all timestamps and comparisons use **IST (Asia/Kolkata)**. The business date defaults to the assessment reference date `2026-11-10` so seeded data behaves as specified; set `TOOLROOM_BUSINESS_DATE=today` (or a `YYYY-MM-DD` date) to use another date. New audit timestamps use live IST time-of-day on the business date and are serialized with `+05:30`.
 
 ## 6. UI Design
 
-Dark navy sidebar (`#0f1b2d`), light slate workspace, high-contrast status pills, system-ui typography, no decorative animations. Pages: Dashboard, Issue / Return workbench (single always-focused scanner input), Gauges, Cutting Tools, Reservations, Audit Log. Responsive: sidebar collapses to a top bar on small screens; tables scroll horizontally.
+Dark navy sidebar (`#0f1b2d`) with brand and navigation; light slate workspace; white bordered cards; compact pills for status and calibration; tables with horizontal scroll on narrow screens; no decorative animations.
+- **Dashboard**: 8 stat cards (total, available, issued, reserved, calibration due soon, expired, cutting tool stock, low-stock alerts), investigation flags, calibration attention table, low-stock alerts, currently issued gauges/tools, upcoming reservations. Auto-refreshes every 30 s.
+- **Issue / Return workbench**: mode toggle; operator badge/name field with live resolution and active/inactive badge; active job dropdown; quantity for tools; one always-focused barcode input (Enter submits) — in Issue mode a scan issues immediately; in Return mode scans build a multi-item return queue with condition/classification editors and a single Confirm Return; side panel lists the operator's held items with one-click Add in Return mode, or available gauges / low-stock tools in Issue mode; clear green/red alerts.
+- **Gauges**: searchable + status-filterable register, calibration badges & flags, add gauge modal, edit/correct modal with mandatory reason.
+- **Cutting Tools**: stock summary cards, search, low-stock highlighting, outstanding per operator, add/edit modals with audited adjustments.
+- **Reservations**: create form (only calibrated available gauges, active operators, dates ≥ business date), tabs for active/fulfilled/cancelled/all, cancel modal with reason.
+- **Audit Trail**: filterable audit log (action, operator, user, text search, date range) and a Transaction Ledger tab with Undo modal (reason required).
+- **Employees & Jobs**: employees with active/inactive state, exit date, items held; jobs table.
