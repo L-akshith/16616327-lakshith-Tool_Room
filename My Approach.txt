@@ -1,0 +1,10 @@
+My Approach
+
+My main aim was to develop a simple tool room management system which can make issuing and returning tools easier and reduce manual work.
+I used React for the frontend, Python FastAPI for the backend and SQLite for storing the data.
+The application includes gauge management, cutting tool stock, employee details, reservations and issue/return features.
+I gave importance to calibration checking because expired gauges should not be used.
+I also considered employee validation, stock updates and maintaining transaction history to avoid mistakes.
+OpenCode helped me during development with code generation and debugging. I tested the application and made changes wherever required.
+Through this project, I got a better understanding of how to convert real industrial requirements into a working software application.
+As i am part a team where we built atv cars from sratch there we follow few such things to manage the works that helped me in developing this application,i will try to improve more such that we can use in our  workshop efficiently. 
